@@ -1,0 +1,50 @@
+[
+  {
+    "nama": "#welcome",
+    "count": 22
+  },
+  {
+    "nama": "#mute",
+    "count": 38
+  },
+  {
+    "nama": "#left",
+    "count": 4
+  },
+  {
+    "nama": "#autoaigrup",
+    "count": 40
+  },
+  {
+    "nama": "#autosimi",
+    "count": 21
+  },
+  {
+    "nama": "#setleft",
+    "count": 2
+  },
+  {
+    "nama": "#setwelcome",
+    "count": 9
+  },
+  {
+    "nama": "#hydrochat",
+    "count": 2
+  },
+  {
+    "nama": "#alyachat",
+    "count": 31
+  },
+  {
+    "nama": "#delsetwelcome",
+    "count": 2
+  },
+  {
+    "nama": "#autowelcome",
+    "count": 2
+  },
+  {
+    "nama": "#autogoodbye",
+    "count": 2
+  }
+]

@@ -1,0 +1,52 @@
+[
+  {
+    "jawaban": "Google",
+    "deskripsi": "Mesin pencari dengan huruf warna-warni",
+    "img": "https://www.google.com/s2/favicons?domain=google.com&sz=256"
+  },
+  {
+    "jawaban": "YouTube",
+    "deskripsi": "Platform berbagi video dengan tombol play merah",
+    "img": "https://www.google.com/s2/favicons?domain=youtube.com&sz=256"
+  },
+  {
+    "jawaban": "WhatsApp",
+    "deskripsi": "Aplikasi pesan dengan ikon telepon di dalam gelembung hijau",
+    "img": "https://www.google.com/s2/favicons?domain=whatsapp.com&sz=256"
+  },
+  {
+    "jawaban": "Instagram",
+    "deskripsi": "Media sosial berbagi foto dengan ikon kamera berwarna gradasi",
+    "img": "https://www.google.com/s2/favicons?domain=instagram.com&sz=256"
+  },
+  {
+    "jawaban": "Facebook",
+    "deskripsi": "Media sosial dengan huruf f berwarna putih di atas biru",
+    "img": "https://www.google.com/s2/favicons?domain=facebook.com&sz=256"
+  },
+  {
+    "jawaban": "TikTok",
+    "deskripsi": "Platform video pendek dengan ikon not musik",
+    "img": "https://www.google.com/s2/favicons?domain=tiktok.com&sz=256"
+  },
+  {
+    "jawaban": "Shopee",
+    "deskripsi": "Marketplace dengan logo tas belanja berwarna oranye",
+    "img": "https://www.google.com/s2/favicons?domain=shopee.co.id&sz=256"
+  },
+  {
+    "jawaban": "Tokopedia",
+    "deskripsi": "Marketplace Indonesia dengan ikon burung hantu hijau",
+    "img": "https://www.google.com/s2/favicons?domain=tokopedia.com&sz=256"
+  },
+  {
+    "jawaban": "Gojek",
+    "deskripsi": "Layanan transportasi dan pesan antar dengan logo lingkaran hijau",
+    "img": "https://www.google.com/s2/favicons?domain=gojek.com&sz=256"
+  },
+  {
+    "jawaban": "Grab",
+    "deskripsi": "Layanan transportasi Asia Tenggara dengan logo hijau",
+    "img": "https://www.google.com/s2/favicons?domain=grab.com&sz=256"
+  }
+]
