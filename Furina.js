@@ -31195,6 +31195,7 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}tebaklirik
 │⦿ 〔 _${prefix}tebakgambar
 │⦿ 〔 _${prefix}tebaklagu
+│⦿ 〔 _${prefix}abclimadasar
 │⦿ 〔 _${prefix}tebakkimia
 │⦿ 〔 _${prefix}asahotak
 │⦿ 〔 _${prefix}siapaaku
