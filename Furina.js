@@ -387,7 +387,7 @@ let autoCloseLastAction = {}; // Penanda eksekusi terakhir grup
 function saveAutoClose() {
     fs.writeFileSync('./database/autoco.json', JSON.stringify(autoCloseDB, null, 2));
 }
-const DB_FILE = './database/database.json';
+const DB_FILE = path.join(__dirname, 'database', 'database.json');
 const UNLIMITED_LIMIT_SENTINEL = '__FURINA_UNLIMITED__';
 const PREMIUM_QUOTA_COMMANDS = new Set([
     'furina2', 'furina3', 'furinabrat', 'ai', 'ai2', 'aio', 'alightmotionv2', 'allinone',
@@ -424,10 +424,21 @@ function loadDB() {
 let dbSaveTimer = null
 
 function writeDB(db) {
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, (key, value) => {
+    const serialized = JSON.stringify(db, (key, value) => {
         if (key === 'limit' && value === Infinity) return UNLIMITED_LIMIT_SENTINEL;
         return value;
-    }, 2));
+    }, 2);
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    const tempPath = `${DB_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tempPath, serialized);
+
+    try {
+        fs.renameSync(tempPath, DB_FILE);
+    } catch (error) {
+        if (!['EPERM', 'EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+        fs.copyFileSync(tempPath, DB_FILE);
+        fs.unlinkSync(tempPath);
+    }
 }
 
 function saveDB(db, deferred = false) {
@@ -3415,16 +3426,42 @@ let id = m.chat
 if (id in Furina.autoshalat) {
     return false
 }
+const groupListPath = path.join(__dirname, 'database', 'gruplist.json');
+
 function loadGroupList() {
     try {
-        return JSON.parse(fs.readFileSync('./database/gruplist.json')).groups;
-    } catch {
+        const data = JSON.parse(fs.readFileSync(groupListPath, 'utf8'));
+        const groups = Array.isArray(data)
+            ? data
+            : Array.isArray(data?.groups)
+                ? data.groups
+                : data && typeof data === 'object' && Object.keys(data).length === 0
+                    ? []
+                    : null;
+
+        if (!groups) {
+            console.error('[AUTO GC] Format gruplist.json tidak valid; daftar grup harus berupa array.');
+            return [];
+        }
+
+        const validGroups = groups.filter(groupId => typeof groupId === 'string' && groupId.endsWith('@g.us'));
+        if (validGroups.length !== groups.length) {
+            console.error('[AUTO GC] Entri grup tidak valid dilewati dari gruplist.json.');
+        }
+        return validGroups;
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            console.error('[AUTO GC] Gagal membaca gruplist.json:', error);
+        }
         return [];
     }
 }
 
 function saveGroupList(list) {
-    fs.writeFileSync('./database/gruplist.json', JSON.stringify({ groups: list }, null, 2));
+    if (!Array.isArray(list) || list.some(groupId => typeof groupId !== 'string' || !groupId.endsWith('@g.us'))) {
+        throw new TypeError('Daftar auto group harus berupa array JID grup yang valid.');
+    }
+    fs.writeFileSync(groupListPath, JSON.stringify({ groups: list }, null, 2));
 }
 
 const pesanOpen = "🌅 Selamat Pagi! Group telah *dibuka* otomatis oleh sistem.";
@@ -4985,26 +5022,27 @@ if (Furina.tebaklagu && Furina.tebaklagu[m.chat]) {
     }
 //=============================================================
 Furina.tebaksurah = Furina.tebaksurah ? Furina.tebaksurah : {}
-            if (id in Furina.tebaksurah && !m.key.fromMe) {
-    let id = m.chat
-    let users = global.db.users[m.sender]
-                let json = Furina.tebaksurah[id][1]
-                
-                // Cek jawaban
-                if (budy.toLowerCase() === json.surah.englishName.toLowerCase().trim()) {
-                    users.exp += 4999 // Hadiah 4999 XP
-                    reply(`✅ *Benar!*\n+4999 XP`, Furina.tebaksurah[id][0])
-                    clearTimeout(Furina.tebaksurah[id][2])
-                    delete Furina.tebaksurah[id]
-                } else if (/nyerah|surrender/i.test(m.text)) { // Jika menyerah
-                    reply(`💢 Menyerah!\nSurah: *${json.surah.englishName}*`, Furina.tebaksurah[id][0])
-                    clearTimeout(Furina.tebaksurah[id][2])
-                    delete Furina.tebaksurah[id]
-                } else {
-                    if (!isCmd && m.text) reply('❌ Jawaban salah!')
-                }
-                return
-            }
+const surahGameId = m.chat
+const surahSession = Furina.tebaksurah[surahGameId]
+if (surahSession && !m.key.fromMe) {
+    const json = surahSession[1]
+    const answer = typeof m.text === 'string' ? m.text.trim().toLowerCase() : ''
+
+    if (answer === json.surah.englishName.toLowerCase().trim()) {
+        clearTimeout(surahSession[2])
+        delete Furina.tebaksurah[surahGameId]
+        const users = global.db.users[m.sender]
+        if (users) users.exp = (Number(users.exp) || 0) + 4999
+        reply(`✅ *Benar!*\n+4999 XP`)
+    } else if (/^(nyerah|surrender)$/i.test(answer)) {
+        clearTimeout(surahSession[2])
+        delete Furina.tebaksurah[surahGameId]
+        reply(`💢 Menyerah!\nSurah: *${json.surah.englishName}*`)
+    } else if (!isCmd && answer) {
+        reply('❌ Jawaban salah!')
+    }
+    return
+}
 //=============================================================
     Furina.lengkapikalimat = Furina.lengkapikalimat ? Furina.lengkapikalimat : {}
     if (id in Furina.lengkapikalimat && !m.key.fromMe) {
@@ -5475,21 +5513,22 @@ if (!m.key.fromMe && budy.startsWith(prefix)) {
     }
 }
 // Tebakan ML
-if (global.tebakanml[m.sender]) {
-    let jawaban = global.tebakanml[m.sender].jawaban
-    let poin = global.tebakanml[m.sender].poin
+if (global.tebakanml && global.tebakanml[m.sender]) {
+    const jawaban = global.tebakanml[m.sender].jawaban
+    const poin = global.tebakanml[m.sender].poin
+    const jawabanUser = typeof budy === 'string' ? budy.trim().toLowerCase() : ''
 
-    if (budy.toLowerCase() === jawaban) {
+    if (jawabanUser && jawabanUser === jawaban) {
         clearTimeout(global.tebakanml[m.sender].timer)
         reply(`🎉 Jawaban Benar!\n+${poin} XP\nJawaban: *${jawaban}*`)
         if (!global.db.users[m.sender]) global.db.users[m.sender] = { exp: 0 }
         global.db.users[m.sender].exp += poin
         delete global.tebakanml[m.sender]
-    } else if (budy.toLowerCase() === 'nyerah') {
+    } else if (jawabanUser === 'nyerah') {
         clearTimeout(global.tebakanml[m.sender].timer)
         reply(`❌ Menyerah ya?\nJawabannya adalah: *${jawaban}*`)
         delete global.tebakanml[m.sender]
-    } else if (!isCmd && budy.trim()) {
+    } else if (!isCmd && jawabanUser) {
         reply('❌ Jawaban salah!')
     }
 }
@@ -44501,21 +44540,31 @@ break
 //==================================================================
 case 'tebaksurah': {
 Furina.tebaksurah = Furina.tebaksurah ? Furina.tebaksurah : {}
-    let id = m.chat
-    let users = global.db.users[m.sender]
-            if (!isGroup) return reply('❌ Hanya bisa digunakan di grup!')
-            let timeout = 120000
-            let poin = 4999
-            let ranSurah = Math.floor(Math.random() * 6236) + 1 // Total 6236 ayat
-            
-            let res = await fetch(`https://api.alquran.cloud/v1/ayah/${ranSurah}/ar.alafasy`)
-            if (res.status !== 200) return reply('❌ Gagal mengambil ayat, coba lagi!')
-            
-            let result = await res.json()
-            if (result.code === 404) return reply(`❌ Ayah tidak ditemukan, ketik *${prefix}tebaksurah* lagi`)
-            
-            let json = result.data
-            let caption = `
+    if (!m.isGroup) return reply('❌ Hanya bisa digunakan di grup!')
+    const id = m.chat
+    if (Furina.tebaksurah[id]) return reply('Masih ada sesi Tebak Surah yang belum selesai!')
+    const timeout = 120000
+    const poin = 4999
+    const ranSurah = Math.floor(Math.random() * 6236) + 1
+
+    let result
+    try {
+        const res = await fetch(`https://api.alquran.cloud/v1/ayah/${ranSurah}/ar.alafasy`)
+        if (res.status !== 200) return reply('❌ Gagal mengambil ayat, coba lagi!')
+        result = await res.json()
+    } catch (error) {
+        console.error('[TEBAK SURAH] Gagal mengambil ayat:', error)
+        return reply('❌ Gagal mengambil ayat, coba lagi nanti!')
+    }
+
+    if (result.code === 404) return reply(`❌ Ayah tidak ditemukan, ketik *${prefix}tebaksurah* lagi`)
+    const json = result.data
+    if (!json?.surah?.englishName || !json.audio) {
+        console.error('[TEBAK SURAH] Respons API tidak berisi nama surah atau audio.')
+        return reply('❌ Data ayat tidak lengkap, coba lagi nanti!')
+    }
+
+    const caption = `
 🎮 *Tebak Surah* 🎮
 
 Dengarkan audio ayat berikut dan tebak nama Surahnya!
@@ -44524,39 +44573,48 @@ Dengarkan audio ayat berikut dan tebak nama Surahnya!
 💥 Bonus: ${poin} XP
 
 Ketik *${prefix}nyerah* untuk menyerah
-            `.trim()
-            
-            let answerInfo = `
+    `.trim()
+
+    const answerInfo = `
 📖 *Informasi Surah*
 Nama: ${json.surah.englishName} (${json.surah.name})
 Nomor Surah: ${json.surah.number}
 Jumlah Ayat: ${json.surah.numberOfAyahs}
 Tipe: ${json.surah.revelationType}
-            `.trim()
-            
-            Furina.tebaksurah[id] = [
-                await reply(caption),
-                json,
-                setTimeout(async () => {
-                    if (Furina.tebaksurah[id]) {
-                        await Furina.sendFile(m.chat, json.audio, 'ayat.mp3', '', null, true, { 
-                            quoted: Furina.tebaksurah[id][0],
-                            ptt: true 
-                        })
-                        reply(`⏳ Waktu habis!\n${answerInfo}`, Furina.tebaksurah[id][0])
-                        delete Furina.tebaksurah[id]
-                    }
-                }, timeout)
-            ]
-            
-            // Kirim audio setelah 3 detik
-            setTimeout(async () => {
-                await Furina.sendFile(m.chat, json.audio, 'ayat.mp3', '', null, true, { 
-                    ptt: true,
-                    quoted: Furina.tebaksurah[id][0] 
-                })
-            }, 3000)
-        }   
+    `.trim()
+
+    const promptMessage = await reply(caption)
+    const timer = setTimeout(async () => {
+        if (!Furina.tebaksurah[id]) return
+        delete Furina.tebaksurah[id]
+        try {
+            await reply(`⏳ Waktu habis!\n${answerInfo}`)
+        } catch (error) {
+            console.error('[TEBAK SURAH] Gagal mengirim pesan timeout:', error)
+        }
+    }, timeout)
+    Furina.tebaksurah[id] = [promptMessage, json, timer]
+
+    setTimeout(async () => {
+        if (!Furina.tebaksurah[id]) return
+        try {
+            await Furina.sendMessage(m.chat, {
+                audio: { url: json.audio },
+                mimetype: 'audio/mpeg',
+                ptt: false
+            }, { quoted: promptMessage })
+        } catch (error) {
+            console.error('[TEBAK SURAH] Gagal mengirim audio:', error)
+            clearTimeout(timer)
+            delete Furina.tebaksurah[id]
+            try {
+                await reply('❌ Gagal mengirim audio ayat. Sesi Tebak Surah dibatalkan.')
+            } catch (notifyError) {
+                console.error('[TEBAK SURAH] Gagal memberi tahu kegagalan audio:', notifyError)
+            }
+        }
+    }, 3000)
+}
 break
 case 'tebaklogo': {
     if (!m.isGroup) return replytolak('❌ Hanya bisa digunakan di grup!')
@@ -55898,7 +55956,23 @@ case 'songs': {
   }
 }
 break
-case 'play':
+case 'play': {
+  if (!text) {
+    return replyFurina(`Duh, mau dengerin lagu apa sih? Jangan bikin aku nunggu ya! 😤\n\nContoh: ${prefix + command} Silhouette KANA-BOON`)
+  }
+
+  await Furina.sendMessage(m.chat, { react: { text: '🎧', key: m.key } })
+  try {
+    const { playMusic } = require('./lib/ytPlayer')
+    await playMusic(Furina, m, text)
+    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
+  } catch (err) {
+    console.error('[PLAY] Gagal membuat pemutar audio:', err)
+    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
+    await replyFurina(`❌ Gagal menyiapkan audio: ${err.message || 'kesalahan tidak diketahui'}`)
+  }
+}
+break
 case 'play2': {
   if (!text) {
     return replyFurina(`Duh, mau dengerin lagu apa sih? Jangan bikin aku nunggu ya! 😤\n\nContoh: ${prefix + command} Silhouette KANA-BOON`)
@@ -55914,65 +55988,168 @@ case 'play2': {
       return replyFurina('Hmph, lagunya nggak ketemu! Kamu nulis judulnya yang bener dong! 💢')
     }
 
-    const media = await prepareWAMessageMedia(
-      { image: { url: vid.thumbnail } },
-      { upload: Furina.waUploadToServer }
-    )
-    const rows = [
-      { header: 'Hemat', title: '144p', description: 'Biaya: 2 Limit', id: `${prefix}ytmp4 144 ${vid.url}` },
-      { header: 'Standar', title: '240p', description: 'Biaya: 4 Limit', id: `${prefix}ytmp4 240 ${vid.url}` },
-      { header: 'Bening', title: '360p', description: 'Biaya: 6 Limit', id: `${prefix}ytmp4 360 ${vid.url}` },
-      { header: 'Jernih', title: '480p', description: 'Biaya: 8 Limit', id: `${prefix}ytmp4 480 ${vid.url}` },
-      { header: 'HD', title: '720p', description: 'Biaya: 10 Limit', id: `${prefix}ytmp4 720 ${vid.url}` },
-      { header: 'FULL HD 👑', title: '1080p', description: 'Biaya: 20 Limit (Premium)', id: `${prefix}ytmp4 1080 ${vid.url}` }
-    ]
-
-    const msg = generateWAMessageFromContent(m.chat, {
-      viewOnceMessage: {
+    const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    })[char])
+    const thumbnailUrl = /^https:\/\//i.test(vid.thumbnail) ? vid.thumbnail : ''
+    let videoId = vid.videoId
+    if (!/^[\w-]{11}$/.test(String(videoId || ''))) {
+      try {
+        const videoUrl = new URL(vid.url)
+        if (videoUrl.hostname === 'youtu.be') {
+          videoId = videoUrl.pathname.slice(1)
+        } else if (['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(videoUrl.hostname)) {
+          videoId = videoUrl.searchParams.get('v')
+        }
+      } catch (error) {
+        console.error('[PLAY] URL YouTube tidak valid:', error)
+      }
+    }
+    if (!/^[\w-]{11}$/.test(String(videoId || ''))) {
+      throw new Error('ID video YouTube tidak valid untuk pemutar.')
+    }
+    let thumbnailData = ''
+    try {
+      const thumbnailResponse = await fetch(thumbnailUrl)
+      if (!thumbnailResponse.ok) {
+        throw new Error(`Thumbnail YouTube gagal diambil (${thumbnailResponse.status}).`)
+      }
+      const contentType = thumbnailResponse.headers.get('content-type') || ''
+      if (!contentType.startsWith('image/')) {
+        throw new Error(`Format thumbnail tidak didukung: ${contentType || 'unknown'}.`)
+      }
+      const thumbnailBuffer = Buffer.from(await thumbnailResponse.arrayBuffer())
+      if (!thumbnailBuffer.length || thumbnailBuffer.length > 5 * 1024 * 1024) {
+        throw new Error('Ukuran thumbnail tidak valid.')
+      }
+      thumbnailData = `data:${contentType};base64,${thumbnailBuffer.toString('base64')}`
+    } catch (error) {
+      console.error('[PLAY] Gagal memuat thumbnail lagu:', error)
+    }
+    const coverBackground = thumbnailData
+      ? `url('${thumbnailData}')`
+      : 'linear-gradient(145deg,#24334a,#101622)'
+    const playerHtml = `<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:transparent;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+.wrap{display:flex;justify-content:center;padding:10px}
+.player{position:relative;width:100%;max-width:390px;overflow:hidden;border:1px solid #ffffff12;border-radius:22px;background:#18202e;box-shadow:0 18px 40px #0007}
+.background{position:absolute;inset:-22%;width:144%;height:144%;object-fit:cover;filter:blur(34px) saturate(1.45);opacity:.45}
+.veil{position:absolute;inset:0;background:linear-gradient(180deg,#111a2bcc,#10151df2 74%,#10141c)}
+.content{position:relative;padding:18px}
+.header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:16px;color:#c4cad4}
+.headerIcon{font-size:19px;line-height:1}
+.headerText{flex:1;min-width:0;text-align:center}
+.source{font-size:10px;letter-spacing:2px;color:#d3d8e0}
+.channel{margin-top:4px;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.poster{width:100%;aspect-ratio:1;overflow:hidden;margin-bottom:16px;border-radius:13px;background:#263044;box-shadow:0 12px 26px #0006}
+.poster img{display:block;width:100%;height:100%;object-fit:cover}
+.posterFallback{display:grid;width:100%;height:100%;place-items:center;color:#dce3ed;font-size:58px;background:linear-gradient(145deg,#293a54,#101622)}
+.track{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 20px}
+.names{min-width:0}
+.title{font-size:19px;font-weight:700;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.artist{margin-top:4px;color:#aeb6c2;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.youtube{display:grid;width:38px;height:38px;flex:none;place-items:center;border-radius:50%;color:#f6f7f9;background:#ffffff16;text-decoration:none;font-size:23px}
+.bar{position:relative;height:4px;margin-bottom:7px;border-radius:5px;background:#ffffff35}
+.barFill{position:absolute;inset:0 auto 0 0;width:0;border-radius:5px;background:#f2f3f6}
+.time{display:flex;justify-content:space-between;margin-bottom:22px;color:#aeb5c0;font-size:12px;font-variant-numeric:tabular-nums}
+.controls{display:flex;align-items:center;justify-content:space-between}
+.control{display:grid;width:38px;height:42px;place-items:center;color:#f4f5f7;font-size:22px;opacity:.45}
+.play{display:grid;width:68px;height:68px;place-items:center;border-radius:50%;background:#f5f6f8;color:#111722;text-decoration:none;font-size:29px;box-shadow:0 6px 17px #0005}
+.note{margin-top:19px;text-align:center;color:#c6cbd3;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<main class="player">
+  ${thumbnailData ? `<img class="background" src="${thumbnailData}" alt="">` : ''}
+  <div class="veil"></div>
+  <div class="content">
+    <header class="header">
+      <span class="headerIcon">⌄</span>
+      <div class="headerText">
+        <div class="source">YOUTUBE MUSIC</div>
+        <div class="channel">${escapeHtml(vid.author?.name || 'YouTube')}</div>
+      </div>
+      <span class="headerIcon">⋮</span>
+    </header>
+    <div class="poster">
+      ${thumbnailData ? `<img src="${thumbnailData}" alt="${escapeHtml(vid.title)}">` : '<div class="posterFallback">♫</div>'}
+    </div>
+    <section class="track">
+      <div class="names">
+        <div class="title">${escapeHtml(vid.title)}</div>
+        <div class="artist">${escapeHtml(vid.author?.name || 'YouTube')}</div>
+      </div>
+      <a class="youtube" href="${escapeHtml(vid.url)}" target="_blank" rel="noopener" aria-label="Buka di YouTube">›</a>
+    </section>
+    <div class="bar"><div class="barFill"></div></div>
+    <div class="time"><span>0:00</span><span>${escapeHtml(vid.timestamp || '0:00')}</span></div>
+    <div class="controls">
+      <span class="control" aria-hidden="true">♫</span>
+      <span class="control" aria-hidden="true">|◀</span>
+      <a class="play" href="${escapeHtml(vid.url)}" target="_blank" rel="noopener" aria-label="Putar di YouTube">▶</a>
+      <span class="control" aria-hidden="true">▶|</span>
+      <span class="control" aria-hidden="true">↻</span>
+    </div>
+    <div class="note">Ketuk ▶ untuk memutar di YouTube</div>
+  </div>
+</main>
+</div>
+</body>
+</html>`
+    const playerResponseId = require('crypto').randomUUID()
+    await Furina.relayMessage(m.chat, {
+      messageContextInfo: {
+        deviceListMetadata: {},
+        deviceListMetadataVersion: 2,
+        botMetadata: {
+          messageDisclaimerText: '',
+          botResponseId: playerResponseId
+        }
+      },
+      botForwardedMessage: {
         message: {
-          interactiveMessage: proto.Message.InteractiveMessage.create({
-            body: proto.Message.InteractiveMessage.Body.create({
-              text: `🎵 *${vid.title}*\n\n👤 ${vid.author?.name || 'YouTube'}\n⏱️ ${vid.timestamp || 'Durasi tidak diketahui'}\n\nPilih kualitas video atau ambil audionya.`
-            }),
-            footer: proto.Message.InteractiveMessage.Footer.create({
-              text: 'Bukan karena aku suka seleramu ya! 😤'
-            }),
-            header: proto.Message.InteractiveMessage.Header.create({
-              ...media,
-              title: '🎧 Downloader Menu',
-              hasMediaAttachment: true
-            }),
-            nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
-              buttons: [
-                {
-                  name: 'single_select',
-                  buttonParamsJson: JSON.stringify({
-                    title: '🎥 Video',
-                    sections: [{
-                      title: 'Daftar Resolusi',
-                      rows
-                    }]
-                  })
-                },
-                {
-                  name: 'quick_reply',
-                  buttonParamsJson: JSON.stringify({
-                    display_text: '🎵 Audio',
-                    id: `${prefix}ytmp3 ${vid.url}`
-                  })
-                }
-              ]
-            })
-          })
+          richResponseMessage: {
+            messageType: 1,
+            submessages: [{ messageType: 2, messageText: `🎧 ${vid.title}` }],
+            unifiedResponse: {
+              data: Buffer.from(JSON.stringify({
+                response_id: playerResponseId,
+                sections: [{
+                  view_model: {
+                    primitive: {
+                      __typename: 'GenAIaeacdsnwHtmlPrimitive',
+                      payload: playerHtml,
+                      trusted_sources: []
+                    },
+                    __typename: 'GenAISingleLayoutViewModel'
+                  }
+                }]
+              })).toString('base64')
+            },
+            contextInfo: {
+              forwardingScore: 1,
+              isForwarded: true,
+              forwardedAiBotMessageInfo: { botJid: '867051314767696@bot' },
+              forwardOrigin: 4
+            }
+          }
         }
       }
-    }, { quoted: m })
-
-    await Furina.relayMessage(m.chat, msg.message, { messageId: msg.key.id })
+    }, { messageId: playerResponseId })
   } catch (err) {
     console.error(err)
     await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
-    await replyFurina('❌ Gagal mencari atau membuat menu unduhan YouTube. Coba lagi beberapa saat.')
+    await replyFurina('❌ Gagal mencari atau menyiapkan pemutar YouTube. Coba lagi beberapa saat.')
   }
 }
 break
