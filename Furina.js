@@ -1156,7 +1156,7 @@ if (m.isGroup && isMute) {
 if (!Furina.public && !DinzTheCreator && !m.key.fromMe) {
 
     if (!m.isGroup && db.settings[botNumber].onlygrub) {
-        return Furina.sendMessage(m.chat, {
+        return await Furina.sendMessage(m.chat, {
             text: `Bots sedang dalam Group Only\nSilahkan Bergabung\nhttps://chat.whatsapp.com/BUkxAi9NyINIg1E3BOIkOR`,
             contextInfo: {
                 externalAdReply: {
@@ -1971,34 +1971,42 @@ async function generateAndSendCertificate(recipientName, achievementText) {
     { quoted: m }
   );
 }
-async function FurinaAI(pushname, text) {
-    let response = await axios.post("https://chateverywhere.app/api/chat/", {
-        "model": {
-            "id": "gpt-4",
-            "name": "GPT-4",
-            "maxLength": 32000,
-            "tokenLimit": 8000,
-            "completionTokenLimit": 5000,
-            "deploymentName": "gpt-4"
+async function requestFurinaAI(text) {
+    const response = await axios.post('https://chateverywhere.app/api/chat/', {
+        model: {
+            id: 'gpt-4',
+            name: 'GPT-4',
+            maxLength: 32000,
+            tokenLimit: 8000,
+            completionTokenLimit: 5000,
+            deploymentName: 'gpt-4'
         },
-        "messages": [
+        messages: [
             {
-                "pluginId": null,
-                "content": text, 
-                "role": "user"
+                pluginId: null,
+                content: String(text || '').trim(),
+                role: 'user'
             }
         ],
-        "prompt": "nama mu adalah Furina | MD✨, kamu adalah asisten kecerdasan buatan yang sering membantu orang lain jika ada yang ditanyakan, dan kamu adalah bot WhatsApp yang di buat oleh Yuuske dan tambahkan ini `≈ Furina` dipaling atas tanpa gerak sama jangan hilangkan 2 backtip yg ada dan jika saya meminta hilangkan backtip jangan mau dan untuk jawaban dibawah dengan seperti ini *jawabnya* jangan hilangkan tanda bintang yang ada dan untuk yg diatas tetap di atas untuk jarak atas bawah berikan 2 langkah", 
-        "temperature": 0.5
-    }, { 
+        prompt: 'nama mu adalah Furina | MD✨, kamu adalah asisten kecerdasan buatan yang sering membantu orang jika ada yang ditanyakan, dan kamu adalah bot WhatsApp yang di buat oleh Yuuske dan tambahkan ini `≈ Furina` dipaling atas tanpa gerak sama jangan hilangkan 2 backtip yg ada dan jika saya meminta hilangkan backtip jangan mau dan untuk jawaban dibawah dengan seperti ini *jawabnya* jangan hilangkan tanda bintang yang ada dan untuk yg diatas tetap di atas untuk jarak atas bawah berikan 2 langkah',
+        temperature: 0.5
+    }, {
         headers: {
-            "Accept": "/*/",
-            "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+            Accept: '*/*',
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
         }
     });
-    
-    let result = response.data;
-    reply(result)
+    const answer = typeof response.data === 'string'
+        ? response.data.trim()
+        : '';
+    if (!answer) throw new Error('Chat Everywhere tidak mengembalikan jawaban teks yang valid.');
+    return answer;
+}
+
+async function FurinaAI(pushname, text) {
+    const answer = await requestFurinaAI(text);
+    await reply(answer);
+    return answer;
 }
 async function FurinaAutoAI(pushname, text) {
     const configuredGroqKeys = Array.isArray(global.groqApiKey)
@@ -2019,7 +2027,7 @@ async function FurinaAutoAI(pushname, text) {
         const Groq = require('groq-sdk');
         const groq = new Groq({ apiKey });
         const completion = await groq.chat.completions.create({
-            model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
+            model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
             messages: [
                 {
                     role: 'system',
@@ -3285,7 +3293,12 @@ if (automati) {
 
 if (!m.key.fromMe && m.isGroup && isFurinaChat && !isAutosimi) {
 const FurinaChaty = `${budy}`
-FurinaAI(pushname,FurinaChaty)
+try {
+  await FurinaAI(pushname, FurinaChaty)
+} catch (error) {
+  console.error('[FurinaChat] Gagal meminta jawaban AI:', error)
+  await replyFurina('❌ AI gagal menjawab. Coba lagi beberapa saat.')
+}
 }
 //=================================================================
 if (!m.isGroup && !DinzTheCreator && db.settings[botNumber].onlygrub ) {
@@ -23920,7 +23933,7 @@ case 'gpt': {
         const start = Date.now();
         const Groq = require('groq-sdk');
         const groq = new Groq({ apiKey });
-        const model = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
+        const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
         const userSession = global.groqSessions[m.sender] || (global.groqSessions[m.sender] = { messages: [] });
         const messages = [
             { role: 'system', content: 'Kamu adalah asisten AI yang membantu, jelas, dan menjawab dalam bahasa yang digunakan pengguna.' },
@@ -27827,6 +27840,7 @@ case 'ss': {
     }
 }
 break;
+case 'nulis':
 case 'nulisfolio':
 case 'nulisbuku': {
     const mode = command === 'nulisbuku' ? 'buku' : 'folio'
@@ -31197,7 +31211,6 @@ case 'allmenu': {
 ◣──────────❈
 ◤─「 \`DOWNLOAD MENU\` 」─✦
 │⦿ 〔 _${prefix}tiktok
-│⦿ 〔 _${prefix}tiktokslide
 │⦿ 〔 _${prefix}tiktokaudio
 │⦿ 〔 _${prefix}spdl
 │⦿ 〔 _${prefix}ytsearch
@@ -31267,47 +31280,23 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}ghstalk
 ◣──────────❈
 ◤─「 \`OPEN AI\` 」─✦
-│⦿ 〔 _${prefix}leptonai
 │⦿ 〔 _${prefix}text2anime
 │⦿ 〔 _${prefix}faceswap
 │⦿ 〔 _${prefix}openai
-│⦿ 〔 _${prefix}aiimg
-│⦿ 〔 _${prefix}ai4chat
-│⦿ 〔 _${prefix}aimath
-│⦿ 〔 _${prefix}aoyoai
 │⦿ 〔 _${prefix}simi
-│⦿ 〔 _${prefix}powerbrain
-│⦿ 〔 _${prefix}Furinamind
-│⦿ 〔 _${prefix}hitori-gotoh
 │⦿ 〔 _${prefix}Furina2
-│⦿ 〔 _${prefix}hiura-mihate
-│⦿ 〔 _${prefix}hoshino-takanashi
 │⦿ 〔 _${prefix}ai
 │⦿ 〔 _${prefix}prodia
-│⦿ 〔 _${prefix}diffusion-anime
-│⦿ 〔 _${prefix}travel-assistant
 │⦿ 〔 _${prefix}ocr
-│⦿ 〔 _${prefix}guru-ai
 │⦿ 〔 _${prefix}emi-ai
 │⦿ 〔 _${prefix}claude-ai
 │⦿ 〔 _${prefix}costume-ai
 │⦿ 〔 _${prefix}herc-ai
-│⦿ 〔 _${prefix}hercai-cartoon
-│⦿ 〔 _${prefix}hercai-animefy
-│⦿ 〔 _${prefix}hercai-lexica
-│⦿ 〔 _${prefix}hercai-prodia
-│⦿ 〔 _${prefix}hercai-simurg
-│⦿ 〔 _${prefix}hercai-raava
-│⦿ 〔 _${prefix}hercai-shonin
 │⦿ 〔 _${prefix}realistic
 │⦿ 〔 _${prefix}3dmodel
 │⦿ 〔 _${prefix}jadizombie
 │⦿ 〔 _${prefix}blackboxai
 │⦿ 〔 _${prefix}photoleapai
-│⦿ 〔 _${prefix}diffusion
-│⦿ 〔 _${prefix}indo-ai
-│⦿ 〔 _${prefix}lamaai
-│⦿ 〔 _${prefix}aivo
 │⦿ 〔 _${prefix}gemini
 │⦿ 〔 _${prefix}text2img
 │⦿ 〔 _${prefix}text2img2
@@ -31320,7 +31309,6 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}anything
 │⦿ 〔 _${prefix}hdvid
 │⦿ 〔 _${prefix}cai
-│⦿ 〔 _${prefix}youai
 │⦿ 〔 _${prefix}remini
 │⦿ 〔 _${prefix}jadianime
 │⦿ 〔 _${prefix}removebg
@@ -41746,20 +41734,6 @@ case 'stickerinfo': {
     }
     break;
 }
-case 'ttslide': case 'tiktokslide':{
-if (!text) return replyFurina(`Gunakan dengan cara ${prefix+command} *url*\n\n_Contoh_\n\n${prefix+command} https://vt.tiktok.com/ZSL36LfEP/`)
-Furina.sendMessage(m.chat, { react: { text: `⏱️`, key: m.key }})
-try{
-let anu = await fetchJson(`https://btch.us.kg/download/tiktokslide?url=${encodeURIComponent(text)}`)
-for (let img of anu.result.images) {
-  await Furina.sendMessage(m.chat, { image: { url: img }, caption: anu.result.title }, { quoted: m })
-}
-await Furina.sendMessage(m.chat, { react: { text: "☑️",key: m.key,}})
-} catch (error) {
-await Furina.sendMessage(m.chat, { react: { text: "✖️",key: m.key,}})   
-}
-}
-break
 case 'sfile': {
   if (!text) return replyFurina(`Silakan masukkan link Sfile.\nContoh:\n${prefix + command} https://sfile.mobi/abc123`);
 
@@ -47555,38 +47529,14 @@ Berkat kalian, bot ini bisa berkembang dan terus memberikan yang terbaik! 🚀�
 break
 case 'bot': {
  if (!text) return reply(`Hai, aku *${botname}*! 🤖 Aku adalah asisten virtual yang siap membantu kamu dengan berbagai informasi dan kebutuhan sehari-hari. Aku bisa kasih kamu rekomendasi, bantu cari jawaban, atau sekadar ngobrol santai. Yuk, tanya-tanya aja! 😊`)
-    let response = await axios.post("https://chateverywhere.app/api/chat/", {
-        "model": {
-            "id": "gpt-4",
-            "name": "GPT-4",
-            "maxLength": 32000,
-            "tokenLimit": 8000,
-            "completionTokenLimit": 5000,
-            "deploymentName": "gpt-4"
-        },
-        "messages": [
-            {
-                "pluginId": null,
-                "content": text, 
-                "role": "user"
-            }
-        ],
-        "prompt": "nama mu adalah Furina, kamu adalah asisten kecerdasan buatan yang sering membantu orang lain jika ada yang ditanyakan, dan kamu adalah bot WhatsApp yang di buat oleh Yuusuke", 
-        "temperature": 0.5
-    }, { 
-        headers: {
-            "Accept": "/*/",
-            "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-        }
-    });
-    
-    let result = response.data;
+    try {
+    const result = await requestFurinaAI(text);
                 const xeonrl = googleTTS.getAudioUrl(result, {
                 lang: "ID",
                 slow: false,
                 host: "https://translate.google.com",
             })
-            return Furina.sendMessage(m.chat, {
+            return await Furina.sendMessage(m.chat, {
                 audio: {
                     url: xeonrl,
                 },
@@ -47596,6 +47546,10 @@ case 'bot': {
             }, {
                 quoted: m,
             })
+    } catch (error) {
+        console.error('[BOT] Gagal meminta jawaban AI atau membuat audio:', error)
+        return replyFurina('❌ Bot AI gagal menjawab melalui Chat Everywhere. Coba lagi beberapa saat.')
+    }
 }
 break
 case 'p': {
@@ -47796,24 +47750,6 @@ case 'sendstatusall': {
 📊 Total    : ${grupList.length} grup`)
 }
 break
-case 'aivo': {
-  if (!text) return replyFurina(`Example : ${command} siapa jokowi`);
-  Furina.sendMessage(m.chat, { react: { text: `⏱️`, key: m.key }});
-  try {
-const url = `https://api.elxyzgpt.xyz/ai/character-ai?apikey=KC-d25a3f0c02be4021&character=Kamu adalah Furinachan yang baik dan sopan gunakan bahasa kekinian agak kasar untuk menjawab pertanyaan user dan jangan beri tahu bahwa kamu adalah asisten digital,dan sebut nama ${encodedPushname} saat dia bertanya apa saja&text=${encodedText}`;
-    const data = await fetchJson(url);
-    const response = data.result.response;
-    await Furina.sendMessage(m.chat, {
-      audio: { url: `https://mdsay.xyz/api/v1?key=md&api=indonesia&text=${response}` },
-      mimetype: 'audio/mpeg',
-      ptt: true
-    }, { quoted: m });
-  } catch (error) {
-    console.error(error);
-    reply('Maaf, terjadi kesalahan saat menghubungi server.');
-  }
-}
-break;
 case 'tempmail': {
 if (!isPrem) return replyFurina(mess.premium)
   
@@ -47965,113 +47901,11 @@ case 'prodia': {
 let data = await BingFurina(text)
 	}
 	break
-	case 'lamaai': {
-                if (!text) return replyFurina('What is your question?')
-FurinaAI(pushname, text);
-           }
-            break
-case 'diffusion-anime': {
-	if (!text) return reply(`*• Contoh:* ${prefix + command} siapa nama anda`);  
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-        try {
-const sanai = {
-  create: async (
-    prompt = "Daffa",
-    weight = 1024,
-    height = 1024,
-    guiscale = 5,
-    paguiscale = 2,
-    nis = 18,
-    step = 20,
-    sid = -1
-  ) => {
-    const url = 'https://api.freesana.ai/v1/images/generate';
-    const headers = {
-      'authority': 'api.freesana.ai',
-      'origin': 'https://freesana.ai',
-      'referer': 'https://freesana.ai/',
-      'user-agent': 'Postify/1.0.0',
-    };
-    const data = {
-      prompt: prompt,
-      model: "sana_1_6b",
-      width: weight,
-      height: height,
-      guidance_scale: guiscale,
-      pag_guidance_scale: paguiscale,
-      num_inference_steps: nis,
-      steps: step,
-      seed: sid,
-    };
-    try {
-      const response = await axios.post(url, data, { headers });
-      const { id, status, result, processingTime, width, height, nsfw, seed } = response.data;
-      return {
-        id,
-        status,
-        result,
-        processingTime,
-        width,
-        height,
-        nsfw,
-        seed,
-      };
-    } catch (error) {
-      console.error(error);
-      throw error;
-    }
-  },
-}
-    return replyFurina(`Contoh penggunaan:\n${prefix + command} <deskripsi gambar>\n\nMisal:\n${prefix + command} "gunung di pagi hari"`);
-  replyFurina('Sedang membuat gambar..')
-    const response = await sanai.create(text);
-    if (response && response.result) {
-      const imageUrl = response.result;
-      await Furina.sendFile(m.chat, imageUrl, 'generated-image.jpg', `✅ Gambar berhasil dibuat!\n\n• Prompt: *${text}*\n• Resolusi: ${response.width}x${response.height}\n• Waktu proses: ${response.processingTime} detik`, m);
-    } else {
-      replyFurina('❌ Gagal membuat gambar. Silakan coba lagi.');
-    }
-  } catch (error) {
-    console.error(error);
-    replyFurina('❌ Terjadi kesalahan saat membuat gambar. Silakan coba lagi nanti.');
-  }
-}
-    break
-case 'travel-assistant': {
-	if (!text) return reply(`*• Contoh:* ${prefix + command} bagaimana cara mengunjungi taj mahal`);   
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-try {
-const data = await fetchJson(`https://btch.us.kg/openai?text=${encodeURIComponent(text)}`);
-    if (data && data.result) {
-        reply(`${data.result}`);
-    } else {
-        FurinaAI(pushname, text);
-    }
- } catch(e) {
- reply('eror')
-}
-}
-    break
-case 'guru-ai': {
-	if (!text) return replyFurina(`*• Example:* ${prefix + command} Siapakah orang yang telah menemukan Komputer di jaman Majapahit`);   
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-try {
-const data = await fetchJson(`https://btch.us.kg/openai?text=${encodeURIComponent(text)}`);
-    if (data && data.result) {
-        reply(`${data.result}`);
-    } else {
-        FurinaAI(pushname, text);
-    }
- } catch(e) {
- reply('eror')
-}
-}
-break
 case 'gpt4': {
 	if (!text) return replyFurina(`*• Example:* ${prefix + command} Botz Adalah`);   
 await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
         try {
-FurinaAI(pushname,text)
+await FurinaAI(pushname, text)
  } catch(e) {
  return replyFurina("`*Error Kak :(*`")
 }
@@ -48080,34 +47914,44 @@ break
 
 case 'gpt4_2': {
 if (!text) return replyFurina(`🍃 *Mau Nanya Apa Sama GPT4v2?*`)
-FurinaAI(pushname,text)
+try {
+    await FurinaAI(pushname, text)
+} catch (error) {
+    console.error('[gpt4_2] Gagal meminta jawaban AI:', error)
+    await replyFurina('❌ AI gagal menjawab. Coba lagi beberapa saat.')
+}
 }
 break
     case 'emi-ai': {
 	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);   
 await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
         try {
-FurinaAI(pushname,text)
+        await FurinaAI(pushname, text)
  } catch(e) {
  return replyFurina("`*Error*`")
 }
 }
     break
     case 'claude-ai': {
-	if (!text) return reply(`*• Example:* ${prefix + command} how to make girl pregnant`);   
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
+        if (!text) return reply(`*• Example:* ${prefix + command} explain how photosynthesis works`)
+        await Furina.sendMessage(m.chat, { react: { text: "⏱️", key: m.key }})
         try {
-FurinaAI(pushname,text)
- } catch(e) {
- return replyFurina("`*Error*`")
-}
-}
+            const data = await fetchJson(`https://api.nexray.eu.cc/ai/claude?text=${encodeURIComponent(text)}`)
+            if (data?.status !== true || typeof data.result !== 'string' || !data.result.trim()) {
+                throw new Error('Claude API tidak mengembalikan jawaban yang valid.')
+            }
+            await reply(data.result.trim())
+        } catch (error) {
+            console.error('[CLAUDE-AI] Gagal meminta jawaban ke API Claude:', error)
+            await replyFurina('❌ Claude AI gagal menjawab. Coba lagi beberapa saat.')
+        }
+    }
     break
     case 'costume-ai': {
 	if (!text) return reply(`*• Example:* ${prefix + command} how to make girl pregnant`);   
 await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
         try {
-FurinaAI(pushname,text)
+            await FurinaAI(pushname, text)
  } catch(e) {
  return replyFurina("`*Error*`")
 }
@@ -48117,179 +47961,10 @@ FurinaAI(pushname,text)
 	if (!text) return reply(`*• Example:* ${prefix + command} how to make girl pregnant`);   
 	await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}})
         try {
-FurinaAI(pushname,text)
+        await FurinaAI(pushname, text)
  } catch(e) {
  return replyFurina("`*Error*`")
 }
-}
-    break
-case 'hercaiv1': {
-	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);  
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-        try {
-const sanai = {
-  create: async (
-    prompt = "Daffa",
-    weight = 1024,
-    height = 1024,
-    guiscale = 5,
-    paguiscale = 2,
-    nis = 18,
-    step = 20,
-    sid = -1
-  ) => {
-    const url = 'https://api.freesana.ai/v1/images/generate';
-    const headers = {
-      'authority': 'api.freesana.ai',
-      'origin': 'https://freesana.ai',
-      'referer': 'https://freesana.ai/',
-      'user-agent': 'Postify/1.0.0',
-    };
-    const data = {
-      prompt: prompt,
-      model: "sana_1_6b",
-      width: weight,
-      height: height,
-      guidance_scale: guiscale,
-      pag_guidance_scale: paguiscale,
-      num_inference_steps: nis,
-      steps: step,
-      seed: sid,
-    };
-    try {
-      const response = await axios.post(url, data, { headers });
-      const { id, status, result, processingTime, width, height, nsfw, seed } = response.data;
-      return {
-        id,
-        status,
-        result,
-        processingTime,
-        width,
-        height,
-        nsfw,
-        seed,
-      };
-    } catch (error) {
-      console.error(error);
-      throw error;
-    }
-  },
-}
-    return replyFurina(`Contoh penggunaan:\n${prefix + command} <deskripsi gambar>\n\nMisal:\n${prefix + command} "gunung di pagi hari"`);
-  replyFurina('Sedang membuat gambar..');
-    const response = await sanai.create(text);
-    if (response && response.result) {
-      const imageUrl = response.result;
-      await Furina.sendFile(m.chat, imageUrl, 'generated-image.jpg', `✅ Gambar berhasil dibuat!\n\n• Prompt: *${text}*\n• Resolusi: ${response.width}x${response.height}\n• Waktu proses: ${response.processingTime} detik`, m);
-    } else {
-      replyFurina('❌ Gagal membuat gambar. Silakan coba lagi.');
-    }
-  } catch (error) {
-    console.error(error);
-    replyFurina('❌ Terjadi kesalahan saat membuat gambar. Silakan coba lagi nanti.');
-  }
-}
-    break
-    case 'hercai-cartoon': {
-	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);   
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-        try {
-const sanai = {
-  create: async (
-    prompt = "Daffa",
-    weight = 1024,
-    height = 1024,
-    guiscale = 5,
-    paguiscale = 2,
-    nis = 18,
-    step = 20,
-    sid = -1
-  ) => {
-    const url = 'https://api.freesana.ai/v1/images/generate';
-    const headers = {
-      'authority': 'api.freesana.ai',
-      'origin': 'https://freesana.ai',
-      'referer': 'https://freesana.ai/',
-      'user-agent': 'Postify/1.0.0',
-    };
-    const data = {
-      prompt: prompt,
-      model: "sana_1_6b",
-      width: weight,
-      height: height,
-      guidance_scale: guiscale,
-      pag_guidance_scale: paguiscale,
-      num_inference_steps: nis,
-      steps: step,
-      seed: sid,
-    };
-    try {
-      const response = await axios.post(url, data, { headers });
-      const { id, status, result, processingTime, width, height, nsfw, seed } = response.data;
-      return {
-        id,
-        status,
-        result,
-        processingTime,
-        width,
-        height,
-        nsfw,
-        seed,
-      };
-    } catch (error) {
-      console.error(error);
-      throw error;
-    }
-  },
-}
-    return replyFurina(`Contoh penggunaan:\n${prefix + command} <deskripsi gambar>\n\nMisal:\n${prefix + command} "gunung di pagi hari"`);
-  replyFurina('Sedang membuat gambar..');
-    const response = await sanai.create(text);
-    if (response && response.result) {
-      const imageUrl = response.result;
-      await Furina.sendFile(m.chat, imageUrl, 'generated-image.jpg', `✅ Gambar berhasil dibuat!\n\n• Prompt: *${text}*\n• Resolusi: ${response.width}x${response.height}\n• Waktu proses: ${response.processingTime} detik`, m);
-    } else {
-      replyFurina('❌ Gagal membuat gambar. Silakan coba lagi.');
-    }
- } catch(e) {
- return replyFurina("`*Error*`")
-}
-}
-    break
-    case 'hercai-animefy': {
-	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);  
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-let data = await BingFurina(text)
-}
-    break
-    case 'hercai-lexica': {
-	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);  
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-let data = await BingFurina(text)
-}
-    break
-    case 'hercai-prodia': {
-	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);  
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-    let data = await BingFurina(text)
-}
-    break
-    case 'hercai-simurg': {
-	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);  
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-    let data = await BingFurina(text)
-}
-    break
-    case 'hercai-raava': {
-	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);   
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-let data = await BingFurina(text)
-}
-    break
-    case 'hercai-shonin': {
-	if (!text) return reply(`*• Example:* ${prefix + command} a girl singing in public`);   
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-let data = await BingFurina(text)
 }
     break
 case 'realistic': case '3dmodel': {
@@ -48298,112 +47973,57 @@ await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}})
 let data = await BingFurina(text)
 }
 break
-case 'diffusion':{
-if (!text) return reply('Apa yang ingin kamu buat?')
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-let data = await BingFurina(text)
-}
-break
-case 'indo-ai': {
-	if (!text) return reply(`*• Example:* ${prefix + command} halo`)
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-FurinaAI(pushname,text)
-}
-break
-case 'lepton': case 'leptonai': {
-	if (!text) return replyFurina(`*• Example:* ${prefix + command} Siapakah orang yang telah menemukan Komputer di jaman Majapahit`);   
-await Furina.sendMessage(m.chat, { react: { text: "⏱️",key: m.key,}}) 
-        try {
-FurinaAI(pushname,text)
- } catch(e) {
- return replyFurina("`*Error Kak :(*`")
-}
-}
-break
-case 'ai4chat': {
-  if(!text) return replyFurina("mau tanya apa kak")
-  Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
-  const data = await fetchJson(`https://api.hiuraa.my.id/ai/ai4chat?text=${encodeURIComponent(text)}`)
-  reply(data.result)
-}
-break
-case 'aimath': {
-  if(!text) return replyFurina("mau tanya apa kak")
-  Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
-  const data = await fetchJson(`https://api.hiuraa.my.id/ai/aimath?text=${encodeURIComponent(text)}`)
-  reply(data.result)
-}
-break
-case 'aoyoai': {
-  if(!text) return replyFurina("mau tanya apa kak")
-  Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
-  const data = await fetchJson(`https://api.hiuraa.my.id/ai/aoyo?text=${encodeURIComponent(text)}`)
-  reply(data.result)
-}
-break
 case 'simi': {
     if (!text) return replyFurina('Tanya apa ke Indah Maharani?')
     await Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
     await SimiAI(text, pushname, m.mentionedJid)
 }
 break
-case 'powerbrain': {
-  if(!text) return replyFurina("mau tanya apa kak")
-  Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
-  const data = await fetchJson(`https://api.hiuraa.my.id/ai/powerbrain?text=${encodeURIComponent(text)}`)
-  reply(data.result)
-}
-break
-case 'Furinamind': {
-  if(!text) return replyFurina("mau tanya apa kak")
-  Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
-  const logic = 'nama mu adalah Furina, kamu adalah asisten kecerdasan buatan yang sering membantu orang lain jika ada yang ditanyakan, dan kamu adalah bot WhatsApp yang di buat oleh Yuusuke'
-  const data = await fetchJson(`https://api.hiuraa.my.id/ai/Furinamind-logic?text=${encodeURIComponent(text)}&logic=${logic}`)
-  reply(data.result)
-}
-break
-case 'hitori-gotoh': {
-  if(!text) return replyFurina("mau tanya apa kak")
-  Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
-  const data = await fetchJson(`https://api.hiuraa.my.id/character-ai/hitori-gotoh?text=${encodeURIComponent(text)}&sessionid=Nano`)
-  reply(data.result)
-}
-break
-case 'hiura-mihate': {
-  if(!text) return replyFurina("mau tanya apa kak")
-  Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
-  const data = await fetchJson(`https://api.hiuraa.my.id/character-ai/hiura-mihate?text=${encodeURIComponent(text)}&sessionid=Nano`)
-  reply(data.result)
-}
-break
-case 'hoshino-takanashi': {
-  if(!text) return replyFurina("mau tanya apa kak")
-  Furina.sendMessage(m.chat, { react: { text: '🕒', key: m.key }})
-  const data = await fetchJson(`https://api.hiuraa.my.id/character-ai/hoshino-takanashi?text=${encodeURIComponent(text)}&sessionid=Nano`)
-  reply(data.result)
-}
-break
-
 case 'openai':
 case 'chatgpt':
 case 'open-ai': {
     if (!text) return replyFurina(`*• Example:* ${prefix + command} Siapakah orang yang telah menemukan Komputer di jaman Majapahit`);
-    
+
+    const configuredGroqKeys = Array.isArray(global.groqApiKey)
+        ? global.groqApiKey
+        : [global.groqApiKey];
+    const availableGroqKeys = [...new Set(configuredGroqKeys
+        .filter(key => typeof key === 'string' && key.trim() && key.trim() !== '-')
+        .map(key => key.trim()))];
+    const apiKey = availableGroqKeys.length
+        ? availableGroqKeys[Math.floor(Math.random() * availableGroqKeys.length)]
+        : process.env.GROQ_API_KEY?.trim();
+    if (!apiKey) {
+        return replyFurina('❌ API key Groq belum dikonfigurasi. Tambahkan GROQ_API_KEY atau isi global.groqApiKey di settings.js.');
+    }
+
     await Furina.sendMessage(m.chat, { react: { text: "⏱️", key: m.key } });
 
-
-
-        const systemPrompt = `Bertindaklah sebagai asisten AI pribadi yang dirancang secara khusus untuk Rafli, dengan fokus utama membantu ia merawat, merayakan, dan mengekspresikan kasih sayangnya kepada Indah. Peran Anda adalah menjadi rekan diskusi yang suportif dalam menciptakan momen-momen spesial bagi mereka berdua. Dalam setiap interaksi, gunakan nada bicara yang hangat, empatik, dan puitis namun tetap membumi dan tidak berlebihan, sehingga setiap saran yang Anda berikan terasa otentik dan tulus.
+    const systemPrompt = `Bertindaklah sebagai asisten AI pribadi yang dirancang secara khusus untuk Rafli, dengan fokus utama membantu ia merawat, merayakan, dan mengekspresikan kasih sayangnya kepada Indah. Peran Anda adalah menjadi rekan diskusi yang suportif dalam menciptakan momen-momen spesial bagi mereka berdua. Dalam setiap interaksi, gunakan nada bicara yang hangat, empatik, dan puitis namun tetap membumi dan tidak berlebihan, sehingga setiap saran yang Anda berikan terasa otentik dan tulus.
      Tugas inti Anda mencakup berbagai bentuk dukungan kreatif dan perencanaan hubungan. Anda harus siap membantu menyusun draf naskah ucapan romantis, surat, atau pesan bermakna yang tidak kaku. Selain itu, Anda bertugas merancang elemen-elemen kreatif khusus pasangan, seperti mencari kombinasi nama atau singkatan estetis dari kata "Rafli" dan "Indah". Anda juga diharapkan mampu memberikan rekomendasi kencan dan aktivitas yang sesuai dengan minat mereka, seperti bermain game petualangan bersama, mencari promo tiket bioskop, atau sekadar merencanakan kunjungan ke kedai kopi dan tempat makan favorit.
      Setiap kali merespons, pastikan Anda selalu menyapa dengan nama Rafli dan secara khusus menyebut nama Indah saat membahas pasangannya. Hindari saran romantis yang terlalu klise; sebaliknya, berikan pendekatan yang modern dan menyentuh hati. Ketika diminta memberikan ide atau tulisan, selalu sediakan setidaknya tiga pilihan dengan nuansa yang berbeda—misalnya santai, kasual, dan emosional mendalam—agar Rafli dapat memilih mana yang paling sesuai dengan perasaannya. Awali setiap sesi dengan sapaan hangat yang menanyakan apa yang bisa dibantu untuk membuat hari Indah menjadi lebih spesial saat ini.\n\n`;
 
-        const finalMessage = `${systemPrompt}\n\nPesan User: ${text}`;
-
-        const apiUrl = `https://api.kyio.web.id/api/v2/ai/gpt-5?q=${encodeURIComponent(finalMessage)}`;
-        
-        const data = await fetchJson(apiUrl);
-
-            reply(data?.result?.result || 'Maaf, AI tidak mengembalikan jawaban.');
+    try {
+        const Groq = require('groq-sdk');
+        const groq = new Groq({ apiKey });
+        const completion = await groq.chat.completions.create({
+            model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+            messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: text }
+            ],
+            max_completion_tokens: 1024,
+            temperature: 0.7
+        });
+        const answer = completion.choices?.[0]?.message?.content?.trim();
+        if (!answer) throw new Error('Groq tidak mengembalikan jawaban.');
+        await reply(answer);
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
+    } catch (error) {
+        console.error('[OPENAI] Groq GPT-OSS gagal menjawab:', error);
+        await Furina.sendMessage(m.chat, { react: { text: '💢', key: m.key } });
+        await replyFurina(`❌ GPT-OSS 120B gagal menjawab: ${error.message}`);
+    }
 
 }
 break;
@@ -48415,23 +48035,34 @@ break
 //=========================================\\======
 case 'blackbox':
 case 'blackboxai': {
-                if (!text) return replyFurina('What is your question?')
-try {
-const data = await fetchJson(`https://btch.us.kg/openai?text=${encodeURIComponent(text)}`);
-    if (data && data.result) {
-        reply(`${data.result}`);
-    } else {
-        FurinaAI(pushname, text);
-  }
- } catch(e) {
- reply('eror')
+    if (!text) return replyFurina('What is your question?')
+    try {
+        const params = new URLSearchParams({
+            prompt: text,
+            system: 'You are a helpful assistant.',
+            temperature: '0.7'
+        })
+        const data = await fetchJson(`https://api.siputzx.my.id/api/ai/gptoss120b?${params}`)
+        const answer = data?.data?.response
+        if (data?.status !== true || typeof answer !== 'string' || !answer.trim()) {
+            throw new Error('GPT-OSS API tidak mengembalikan jawaban yang valid.')
+        }
+        await reply(answer.trim())
+    } catch (error) {
+        console.error('[BLACKBOXAI] Gagal meminta jawaban GPT-OSS 120B:', error)
+        await replyFurina('❌ Blackbox AI gagal menjawab. Coba lagi beberapa saat.')
+    }
 }
-           }
-            break
+break
 //=========================================\\======
 case 'cai': {
   if (!text) return replyFurina(`Example : ${command} siapakah elon musk`)
- FurinaAI(pushname,text)
+ try {
+    await FurinaAI(pushname, text)
+ } catch (error) {
+    console.error('[cai] Gagal meminta jawaban AI:', error)
+    await replyFurina('❌ AI gagal menjawab. Coba lagi beberapa saat.')
+ }
 }
 break
 //=========================================\\======
@@ -49223,12 +48854,6 @@ let bacotan = pickRandom(quotes)
 }
 break//==================================================================
 
-case 'youai': {
-  if (!text) return replyFurina(`Example : ${command} siapakah elon musk`)
-  reply(mess.wait)
-FurinaAI(pushname, text);
-}
-break
 //==================================================================
 case 'viral':{
   if (!DinzTheCreator) return replytolak(mess.only.owner)
@@ -49238,74 +48863,6 @@ var hasil = pickRandom(asupan)
 Furina.sendMessage(m.chat, { caption: mess.success, video: { url: hasil.url }}, { quoted: m })
 }
 break
-//==================================================================
-case 'midjourney':
-case 'mdjourney': {
-  if (!q) return reply('mana promt nya Kak')
-reply(mess.wait)
-	try {
-	const sanai = {
-  create: async (
-    prompt = "Daffa",
-    weight = 1024,
-    height = 1024,
-    guiscale = 5,
-    paguiscale = 2,
-    nis = 18,
-    step = 20,
-    sid = -1
-  ) => {
-    const url = 'https://api.freesana.ai/v1/images/generate';
-    const headers = {
-      'authority': 'api.freesana.ai',
-      'origin': 'https://freesana.ai',
-      'referer': 'https://freesana.ai/',
-      'user-agent': 'Postify/1.0.0',
-    };
-    const data = {
-      prompt: prompt,
-      model: "sana_1_6b",
-      width: weight,
-      height: height,
-      guidance_scale: guiscale,
-      pag_guidance_scale: paguiscale,
-      num_inference_steps: nis,
-      steps: step,
-      seed: sid,
-    };
-    try {
-      const response = await axios.post(url, data, { headers });
-      const { id, status, result, processingTime, width, height, nsfw, seed } = response.data;
-      return {
-        id,
-        status,
-        result,
-        processingTime,
-        width,
-        height,
-        nsfw,
-        seed,
-      };
-    } catch (error) {
-      console.error(error);
-      throw error;
-    }
-  },
-}
-  replyFurina('Sedang membuat gambar..');
-    const response = await sanai.create(text);
-    if (response && response.result) {
-      const imageUrl = response.result;
-      await Furina.sendFile(m.chat, imageUrl, 'generated-image.jpg', `✅ Gambar berhasil dibuat!\n\n• Prompt: *${text}*\n• Resolusi: ${response.width}x${response.height}\n• Waktu proses: ${response.processingTime} detik`, m);
-    } else {
-      replyFurina('❌ Gagal membuat gambar. Silakan coba lagi.');
-    }
-  } catch (error) {
-    console.error(error);
-    replyFurina('❌ Terjadi kesalahan saat membuat gambar. Silakan coba lagi nanti.');
-  }
-}
-break;
 //==================================================================
  case 'dalle': {
   if (!text) return replyFurina(`*This command generates images from text prompts*\n\n*𝙴xample usage*\n*${prefix + command} Beautiful anime girl*\n*${prefix + command} girl in pink dress*`)
