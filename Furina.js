@@ -20,9 +20,11 @@ const _remFs = require("fs");
 const _remPath = require("path");
 const { tiktok } = require('./scrape/tiktok');
 const ai = require('./scrape/ai'); // Sesuaikan path scraper kamu
+const { getAyatKalam } = require('./scrape/alquran');
 const _remTempDir = _remPath.join(process.cwd(), 'temp');
 if (!_remFs.existsSync(_remTempDir)) _remFs.mkdirSync(_remTempDir, { recursive: true });
 const { absenList, saveAbsen, resetAbsen } = require('./lib/absen');
+const { handleGemini } = require('./scrape/geminiAI');
 const { createClient } = require('@supabase/supabase-js');
 const WebSocket = require('ws');
 const SUPABASE_URL = 'https://uzyzpgujphlmesbmcwca.supabase.co';
@@ -31281,7 +31283,6 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}hiura-mihate
 │⦿ 〔 _${prefix}hoshino-takanashi
 │⦿ 〔 _${prefix}ai
-│⦿ 〔 _${prefix}bard
 │⦿ 〔 _${prefix}prodia
 │⦿ 〔 _${prefix}diffusion-anime
 │⦿ 〔 _${prefix}travel-assistant
@@ -31313,7 +31314,6 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}absolutely
 │⦿ 〔 _${prefix}dalle
 │⦿ 〔 _${prefix}bingimg
-│⦿ 〔 _${prefix}bingai
 │⦿ 〔 _${prefix}gptimg
 │⦿ 〔 _${prefix}gpt4
 │⦿ 〔 _${prefix}gpt4_2
@@ -41946,51 +41946,39 @@ case '.tq':
     replyFurina('🙏 Sama-sama! Jangan lupa support terus bot ini ya kak!');
 break;
 //=========================================\\
-case 'alquran': {
-const more = String.fromCharCode(8206)
-const readMore = more.repeat(4001)
-async function alquran(surah, ayat) {
-    let res = await fetch(`https://kalam.sindonews.com/ayat/${ayat}/${surah}`)
-    if (!res.ok) throw 'Error, mungkin tidak ditemukan?'
-    
-    let $ = cheerio.load(await res.text())
-    let content = $('body > main > div > div.content.clearfix > div.news > section > div.list-content.clearfix')
-    
-    let Surah = $(content).find('div.ayat-title > h1').text()
-    let arab = $(content).find('div.ayat-detail > div.ayat-arab').text()
-    let latin = $(content).find('div.ayat-detail > div.ayat-latin').text()
-    let terjemahan = $(content).find('div.ayat-detail > div.ayat-detail-text').text()
-    let tafsir = ''
-    
-    $(content).find('div.ayat-detail > div.tafsir-box > div').each(function () {
-        tafsir += $(this).text() + '\n'
-    })
-    tafsir = tafsir.trim()
+case 'alquran':
+case 'quran': {
+    const nomorSurah = Number(args[0])
+    const nomorAyat = Number(args[1])
 
-    let keterangan = $(content).find('div.ayat-detail > div.ayat-summary').text()
-    
-    return {
-        surah: Surah,
-        arab,
-        latin,
-        terjemahan,
-        tafsir,
-        keterangan,
+    if (!Number.isInteger(nomorSurah) || !Number.isInteger(nomorAyat)) {
+        return reply(`⚠️ Format salah!\nContoh penggunaan: ${prefix}${command} 1 5 (Surah ke-1 ayat ke-5)`)
     }
-}
-    if (!text) return reply(`Contoh:\n${prefix + command} 1 2\n\nMaka hasilnya adalah surah Al-Fatihah ayat 2`)
-    if (isNaN(args[0]) || isNaN(args[1])) return reply(`Contoh:\n${prefix + command} 1 2\n\nMaka hasilnya adalah surah Al-Fatihah ayat 2`)
-    let res = await alquran(args[0], args[1])
-    replyFurina(`
-${res.arab}
-${res.latin}
+    if (nomorSurah < 1 || nomorSurah > 114 || nomorAyat < 1) {
+        return reply('⚠️ Nomor surah harus 1–114 dan nomor ayat harus lebih dari 0.')
+    }
 
-${res.terjemahan}
-${readMore}
-${res.tafsir}
+    await Furina.sendMessage(m.chat, {
+        text: `⏳ Sedang mencari Surah ${nomorSurah} Ayat ${nomorAyat}...`
+    }, { quoted: m })
 
-( ${res.surah} )
-`.trim())
+    try {
+        const result = await getAyatKalam(nomorSurah, nomorAyat)
+        const replyText = [
+            `📖 *${result.title}*`,
+            result.arab,
+            `_${result.latin}_`,
+            `*Artinya:*\n${result.terjemahan}`,
+            `*Tafsir:*\n${result.tafsir || 'Tafsir tidak tersedia untuk ayat ini.'}`
+        ].join('\n\n')
+
+        await Furina.sendMessage(m.chat, { text: replyText }, { quoted: m })
+    } catch (error) {
+        console.error('[ALQURAN] Gagal mengambil ayat:', error)
+        await Furina.sendMessage(m.chat, {
+            text: `❌ ${error.message || 'Gagal mengambil data ayat.'}`
+        }, { quoted: m })
+    }
 }
 break
 case 'kisahnabi': {
@@ -44314,6 +44302,24 @@ case 'tebaklagu': {
       }
     }, timeout)
   ]
+}
+break
+//==================================================================
+case 'gemini': {
+  const prompt = text || q || body.replace(new RegExp(`^\\${prefix}gemini\\s*`, 'i'), '').trim();
+  if (!prompt) {
+    return replyFurina(`Mau nanya apa ke Gemini 3.8 Flash? 🤔\nSilakan masukkan pertanyaan atau prompt!\n\nContoh: *${prefix + command} jelaskan tentang lubang hitam*`);
+  }
+
+  await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {});
+
+  try {
+    const resText = await handleGemini(prompt);
+    await replyFurina(resText);
+  } catch (err) {
+    console.error('[Gemini] Error:', err);
+    await replyFurina(`⚠️ Terjadi kesalahan saat memproses Gemini:\n${err.message}`);
+  }
 }
 break
 case 'tebakkata': {
@@ -47932,27 +47938,20 @@ if (!isPrem) return replyFurina(mess.premium)
 }
 break;
 //==================================================================
-case 'bing': 
-case 'bingai': {
-if (!q) return reply(`🍃 *Mau Nanya Apa Sama Bing?*`)
-try {
-const data = await fetchJson(`https://btch.us.kg/openai?text=${encodeURIComponent(text)}`);
-    if (data && data.result) {
-        reply(`${data.result}`);
-    } else {
-        FurinaAI(pushname, text);
+case 'bing': {
+    if (!q) return reply(`🍃 *Mau Nanya Apa Sama Bing?*`)
+    try {
+        const data = await fetchJson(`https://api.nexray.eu.cc/ai/copilot?text=${encodeURIComponent(q)}`)
+        if (data?.status !== true || typeof data.result !== 'string' || !data.result.trim()) {
+            throw new Error('API Copilot tidak mengembalikan jawaban yang valid.')
+        }
+        await reply(data.result.trim())
+    } catch (error) {
+        console.error('[BING] Gagal meminta jawaban ke API Copilot:', error)
+        await reply('❌ Bing AI gagal menjawab. Coba lagi beberapa saat.')
     }
- } catch(e) {
- reply('eror')
-}
 }
 break
-case 'bard':
-case 'bardai': {
-                if (!text) return replyFurina('What is your question?')
-FurinaAI(pushname,text)
-           }
-            break
 //==================================================================
 case 'photoleapai': {
 	if (!text) return replyFurina('What is your question?')
@@ -47969,28 +47968,6 @@ let data = await BingFurina(text)
 	case 'lamaai': {
                 if (!text) return replyFurina('What is your question?')
 FurinaAI(pushname, text);
-           }
-            break
-            case 'geminiai': {
-                if (!text) return replyFurina('What is your question?')
-try {
-  if (/image/.test(mime)) {
-    const media = await Furina.downloadAndSaveMediaMessage(quoted);
-    let anuu = await UploadFileUgu(media);
-    const data = await fetchJson(`https://btch.us.kg/bardimg?url=${anuu.url}&text=${encodeURIComponent(text)}`);
-    const aimsg = data.result;
-    reply(`${aimsg}`);
-  } else {
-    const data = await fetchJson(`https://btch.us.kg/openai?text=${encodeURIComponent(text)}`);
-    if (data && data.result) {
-      reply(`${data.result}`);
-    } else {
-      FurinaAI(pushname, text);
-    }
-  }
-} catch (e) {
-  reply('Terjadi error, coba lagi nanti.');
-}
            }
             break
 case 'diffusion-anime': {
@@ -48434,21 +48411,7 @@ case 'mangap': {
 reply(`Makasi Kakak ${pushname} Atas Pujiannya`) 
 }
 break
-//=========================================\\======
-case 'gemini': {
-if (!q) return reply(`🍃 *Mau Nanya Apa Sama Gemini?*`)
-try {
-const data = await fetchJson(`https://btch.us.kg/openai?text=${encodeURIComponent(text)}`);
-    if (data && data.result) {
-        reply(`${data.result}`);
-    } else {
-        FurinaAI(pushname, text);
-    }
- } catch(e) {
- reply('eror')
-}
-}
-break
+
 //=========================================\\======
 case 'blackbox':
 case 'blackboxai': {

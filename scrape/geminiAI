@@ -1,0 +1,254 @@
+// scrape/geminiAI
+// Handler for Gemini 3.8 Flash High model with random API key rotation from Railway Vault / Environment,
+// auto-failover, and real-time Indonesian date/time context.
+
+const fetch = global.fetch || require('node-fetch');
+
+// Fallback keys jika di Vault belum diset
+const FALLBACK_KEYS = [
+  'YOUR_GEMINI_API_KEY_1',
+  'YOUR_GEMINI_API_KEY_2',
+  'YOUR_GEMINI_API_KEY_3'
+];
+
+/**
+ * Mengambil daftar API key dari environment variable GEMINI_API_KEYS.
+ * Mendukung format JSON array (misal: ["key1","key2","key3"]) dari Vault Railway,
+ * maupun format string biasa dipisahkan koma (key1,key2,key3).
+ *
+ * @returns {string[]}
+ */
+function getGeminiApiKeys() {
+  const envVal = process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY;
+
+  if (envVal) {
+    // 1. Coba parse sebagai JSON array langsung (format Railway Vault: ["key1","key2","key3"])
+    if (typeof envVal === 'string') {
+      const trimmed = envVal.trim();
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            const list = parsed
+              .map(k => String(k).trim())
+              .filter(k => k && !k.startsWith('YOUR_GEMINI'));
+            if (list.length > 0) return list;
+          }
+        } catch (_) {}
+      }
+
+      // 2. Parsing manual jika format CSV atau kurung tanpa format JSON standar
+      const cleaned = trimmed
+        .replace(/^[\[\s]+|[\]\s]+$/g, '')
+        .split(',')
+        .map(k => k.replace(/^["'\s]+|["'\s]+$/g, '').trim())
+        .filter(k => k && !k.startsWith('YOUR_GEMINI'));
+
+      if (cleaned.length > 0) return cleaned;
+    } else if (Array.isArray(envVal)) {
+      const list = envVal
+        .map(k => String(k).trim())
+        .filter(k => k && !k.startsWith('YOUR_GEMINI'));
+      if (list.length > 0) return list;
+    }
+  }
+
+  return FALLBACK_KEYS;
+}
+
+/**
+ * Mengambil satu API key secara acak dari pool kunci yang tersedia.
+ * @param {string[]} pool - Daftar API key yang tersedia
+ * @returns {string}
+ */
+function getRandomApiKey(pool) {
+  const keys = pool && pool.length > 0 ? pool : getGeminiApiKeys();
+  const randomIndex = Math.floor(Math.random() * keys.length);
+  return keys[randomIndex];
+}
+
+/**
+ * Mengacak urutan array (Fisher-Yates shuffle) untuk rotasi failover.
+ * @param {Array} array
+ * @returns {Array}
+ */
+function shuffleArray(array) {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * Membuat prompt sistem dengan konteks tanggal, hari, dan waktu real-time WIB (Indonesia)
+ * agar Gemini tidak halusinasi atau menolak menjawab pertanyaan seputar waktu/tanggal.
+ *
+ * @returns {string}
+ */
+function getSystemPrompt() {
+  const now = new Date();
+  const dateStr = now.toLocaleDateString('id-ID', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'Asia/Jakarta'
+  });
+  const timeStr = now.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Jakarta'
+  });
+
+  return `Kamu adalah Furina AI, asisten virtual berbasis kecerdasan buatan Gemini Flash 3.8.
+Konteks waktu nyata saat ini di Indonesia:
+- Hari dan Tanggal: ${dateStr}
+- Waktu: ${timeStr} WIB
+Jawablah setiap pertanyaan pengguna secara ramah, informatif, natural, dan akurat dalam bahasa Indonesia kecuali diminta bahasa lain. Gunakan informasi tanggal dan waktu di atas jika pengguna menanyakan hari, tanggal, atau waktu saat ini.`;
+}
+
+/**
+ * Memanggil REST API Google Gemini menggunakan model Gemini 3.8 Flash High.
+ * Jika satu API key terkena limit, demand spike (503), atau error, otomatis beralih ke key acak lainnya
+ * dan fallback ke model Flash cadangan jika diperlukan.
+ *
+ * @param {string} prompt - Pertanyaan / prompt dari user
+ * @param {object} [options] - Pengaturan opsional
+ * @returns {Promise<string>}
+ */
+async function callGeminiAPI(prompt, options = {}) {
+  const allKeys = getGeminiApiKeys();
+  const randomizedKeys = shuffleArray(allKeys);
+
+  const primaryModel = options.model || process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+  // Model cadangan jika model utama sedang mengalami 503 high-demand spike
+  const fallbackModels = [primaryModel, 'gemini-3.7-flash', 'gemini-3.5-flash'];
+
+  const systemInstruction = getSystemPrompt();
+
+  let lastError = null;
+
+  for (const apiKey of randomizedKeys) {
+    if (!apiKey || apiKey.startsWith('YOUR_GEMINI')) continue;
+
+    for (const currentModel of fallbackModels) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${currentModel}:generateContent?key=${apiKey}`;
+
+      const payload = {
+        system_instruction: {
+          parts: [{ text: systemInstruction }]
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: prompt }]
+          }
+        ],
+        generationConfig: {
+          temperature: options.temperature ?? 0.7,
+          topK: options.topK ?? 40,
+          topP: options.topP ?? 0.95,
+          maxOutputTokens: options.maxOutputTokens ?? 4096
+        }
+      };
+
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        if (response.ok) {
+          const data = await response.json();
+          const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text).join('') || '';
+          if (text) {
+            return text.trim();
+          }
+        }
+
+        const errText = await response.text();
+
+        // Jika model sedang mengalami 503 (high demand) atau 404, coba fallback model berikutnya
+        if ([503, 404].includes(response.status)) {
+          console.warn(`[GeminiAI] Model ${currentModel} status ${response.status}, mencoba fallback model...`);
+          lastError = new Error(`Gemini [${response.status}]: ${errText}`);
+          continue; // coba model berikutnya
+        }
+
+        lastError = new Error(`Gemini API [${response.status}]: ${errText}`);
+
+        // Jika error autentikasi / kuota (400, 403, 429), ganti ke key berikutnya
+        if ([400, 401, 403, 429].includes(response.status)) {
+          console.warn(`[GeminiAI] Key gagal (${response.status}), beralih ke API Key berikutnya...`);
+          break; // pindah ke key berikutnya
+        }
+      } catch (err) {
+        lastError = err;
+        console.warn(`[GeminiAI] Fetch error (${err.message}), beralih ke API Key berikutnya...`);
+        break; // pindah ke key berikutnya
+      }
+    }
+  }
+
+  throw lastError || new Error('Semua Gemini API Key gagal atau belum dikonfigurasi dengan benar.');
+}
+
+/**
+ * Handler utama untuk fitur case gemini di Furina.js
+ *
+ * @param {...any} args
+ * @returns {Promise<string>}
+ */
+async function handleGemini(...args) {
+  let prompt = '';
+  let Furina = null;
+  let m = null;
+
+  if (typeof args[0] === 'string') {
+    prompt = args[0];
+    Furina = args[1];
+    m = args[2];
+  } else {
+    Furina = args[0];
+    m = args[1];
+    prompt = args[2];
+  }
+
+  try {
+    const result = await callGeminiAPI(prompt);
+
+    if (Furina && m && m.chat) {
+      if (typeof replyFurina === 'function') {
+        await replyFurina(result);
+      } else {
+        await Furina.sendMessage(m.chat, { text: result }, { quoted: m });
+      }
+    }
+
+    return result;
+  } catch (error) {
+    console.error('[GeminiAI] Handler error:', error);
+    const errorMsg = `⚠️ Gagal memproses permintaan Gemini:\n${error.message}`;
+
+    if (Furina && m && m.chat) {
+      if (typeof replyFurina === 'function') {
+        await replyFurina(errorMsg);
+      } else {
+        await Furina.sendMessage(m.chat, { text: errorMsg }, { quoted: m });
+      }
+    }
+
+    throw error;
+  }
+}
+
+module.exports = {
+  handleGemini,
+  callGeminiAPI,
+  getGeminiApiKeys,
+  getRandomApiKey,
+  getSystemPrompt
+};
