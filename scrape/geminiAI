@@ -119,7 +119,11 @@ Jawablah setiap pertanyaan pengguna secara ramah, informatif, natural, dan akura
  * @returns {Promise<string>}
  */
 async function callGeminiAPI(prompt, options = {}) {
-  const allKeys = getGeminiApiKeys();
+  let allKeys = getGeminiApiKeys();
+  if (allKeys.length === 0 && global._loadSecretsFromVault) {
+    await global._loadSecretsFromVault().catch(() => {});
+    allKeys = getGeminiApiKeys();
+  }
   const randomizedKeys = shuffleArray(allKeys);
 
   const primaryModel = options.model || process.env.GEMINI_MODEL || 'gemini-3.8-flash';

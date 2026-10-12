@@ -25,6 +25,7 @@ const _remTempDir = _remPath.join(process.cwd(), 'temp');
 if (!_remFs.existsSync(_remTempDir)) _remFs.mkdirSync(_remTempDir, { recursive: true });
 const { absenList, saveAbsen, resetAbsen } = require('./lib/absen');
 const { handleGemini } = require('./scrape/geminiAI');
+const { handleYou } = require('./scrape/youAI');
 const { createClient } = require('@supabase/supabase-js');
 const WebSocket = require('ws');
 const SUPABASE_URL = 'https://uzyzpgujphlmesbmcwca.supabase.co';
@@ -44293,6 +44294,25 @@ case 'gemini': {
   } catch (err) {
     console.error('[Gemini] Error:', err);
     await replyFurina(`⚠️ Terjadi kesalahan saat memproses Gemini:\n${err.message}`);
+  }
+}
+break
+//==================================================================
+case 'youai':
+case 'you': {
+  const query = text || q || body.replace(new RegExp(`^\\${prefix}(youai|you)\\s*`, 'i'), '').trim();
+  if (!query) {
+    return replyFurina(`Mau cari riset apa di You.com AI? 🔍\nSilakan masukkan pertanyaan atau topik riset!\n\nContoh: *${prefix + command} perbandingan mobil listrik di Indonesia*`);
+  }
+
+  await Furina.sendMessage(m.chat, { react: { text: '🔎', key: m.key } }).catch(() => {});
+
+  try {
+    const resText = await handleYou(query);
+    await replyFurina(resText);
+  } catch (err) {
+    console.error('[YouAI] Error:', err);
+    await replyFurina(`⚠️ Terjadi kesalahan saat memproses You.com AI:\n${err.message}`);
   }
 }
 break
