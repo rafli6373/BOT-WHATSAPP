@@ -207,12 +207,18 @@ class BingImageCreator {
                     if (idFromRedirect) {
                         requestId = idFromRedirect;
                         console.log(`[BingImage] requestId: ${requestId}`);
-                        // Kunjungi halaman antrean dengan session cookies
-                        await fetch(redirectUrl.toString(), {
+                        // Kunjungi queue page — JUGA ambil cookie yang di-set disini
+                        const queueResp = await fetch(redirectUrl.toString(), {
                             headers: this.getHeaders(sessionCookies),
                             timeout: 60000
-                        }).catch(() => {});
+                        }).catch(() => null);
+                        if (queueResp) {
+                            const queueCookies = extractSessionCookies(queueResp);
+                            if (queueCookies) sessionCookies = `${sessionCookies}; ${queueCookies}`;
+                            console.log(`[BingImage] queue page status=${queueResp.status} totalCookieLen=${sessionCookies.length}`);
+                        }
                         break;
+
                     }
                 }
             }
@@ -272,6 +278,12 @@ class BingImageCreator {
             });
 
             console.log(`[BingImage] Poll ${pollCount}: status=${response.status} length=${response.headers.get('content-length') || '?'}`);
+
+            // 404 = session belum terdaftar / belum siap, lanjut poll
+            if (response.status === 404) {
+                await response.text().catch(() => {});
+                continue;
+            }
 
             if (!response.ok) {
                 throw new Error(`Gagal mengambil hasil Bing (HTTP ${response.status}).`);
