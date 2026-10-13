@@ -97,7 +97,8 @@ class BingImageCreator {
         throw lastError || new Error('Generasi gambar Bing gagal.');
     }
 
-    // Download gambar dari Bing CDN dengan cookie autentikasi (wajib untuk server/datacenter IP)
+    // Download gambar dari Bing CDN dengan cookie autentikasi
+    // Jika dapat 412 (datacenter IP block), fallback ke proxy wsrv.nl
     static async downloadImage(url) {
         const cookie = chooseCookie();
         const cookieStr = cookie.startsWith('_U=') || cookie.includes(';') ? cookie : `_U=${cookie}`;
@@ -105,23 +106,39 @@ class BingImageCreator {
             ? cookieStr
             : `${cookieStr}; SRCHHPGUSR=HV=1&SRCHLANG=en&Adlt=OFF`;
 
-        const response = await fetch(url, {
+        // Coba download langsung dulu
+        const directResp = await fetch(url, {
             headers: {
                 'User-Agent': BING_USER_AGENT,
                 'Referer': 'https://www.bing.com/images/create/',
                 'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
                 'Accept-Language': 'en-US,en;q=0.9',
-                'cookie': fullCookie,
-                'x-forwarded-for': randomResidentialIP()
+                'cookie': fullCookie
             },
+            timeout: 30000
+        }).catch(() => null);
+
+        if (directResp && directResp.ok) {
+            console.log('[BingImage] Download langsung berhasil.');
+            return directResp.buffer();
+        }
+
+        const directStatus = directResp ? directResp.status : 'error';
+        console.log(`[BingImage] Download langsung gagal (${directStatus}), coba proxy wsrv.nl...`);
+
+        // Fallback: lewat proxy wsrv.nl (bypass IP block)
+        const proxyUrl = `https://wsrv.nl/?url=${encodeURIComponent(url)}&n=-1`;
+        const proxyResp = await fetch(proxyUrl, {
+            headers: { 'User-Agent': BING_USER_AGENT },
             timeout: 60000
         });
 
-        if (!response.ok) {
-            throw new Error(`Gagal download gambar dari Bing CDN (HTTP ${response.status}).`);
+        if (!proxyResp.ok) {
+            throw new Error(`Gagal download gambar Bing (langsung: ${directStatus}, proxy: ${proxyResp.status}).`);
         }
 
-        return response.buffer();
+        console.log('[BingImage] Download via proxy wsrv.nl berhasil.');
+        return proxyResp.buffer();
     }
 
     constructor(cookie = chooseCookie()) {
