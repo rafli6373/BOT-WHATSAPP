@@ -50,7 +50,6 @@ function chooseCookie() {
     if (!availableCookies.length) {
         throw new Error('Pool cookie Bing kosong. Isi BING_COOKIES sebagai JSON array atau BING_COOKIE_1, BING_COOKIE_2, dan seterusnya di .env.');
     }
-
     return availableCookies[Math.floor(Math.random() * availableCookies.length)];
 }
 
@@ -103,8 +102,6 @@ class BingImageCreator {
     }
 
     getHeaders() {
-        // Tambah cookie SRCHHPGUSR untuk matikan SafeSearch (Adlt=OFF)
-        // Penting untuk server/datacenter IP yang sering kena auto-block Bing
         const safeCookies = 'SRCHHPGUSR=HV=1&SRCHLANG=en&Adlt=OFF&nrslt=8; SRCHD=AF=GENCRE';
         const fullCookie = this.cookie.includes('SRCHHPGUSR')
             ? this.cookie
@@ -115,7 +112,6 @@ class BingImageCreator {
             origin: BING_URL,
             referer: `${BING_URL}/images/create/ai-image-generator`,
             'user-agent': BING_USER_AGENT,
-            // Fake residential IP — bypass Bing datacenter block
             'x-forwarded-for': randomResidentialIP(),
             'x-real-ip': randomResidentialIP(),
             cookie: fullCookie
@@ -126,7 +122,6 @@ class BingImageCreator {
         const matches = [...String(html || '').matchAll(/src="(https?:\/\/[^"]+)"/g)];
         const imageUrls = matches
             .map(match => match[1].replace(/&amp;/g, '&').replace(/\\\//g, '/'))
-            // Hanya ambil URL gambar CDN Bing (tse*.mm.bing.net)
             .filter(url => /tse\d+\.mm\.bing\.net\/th\//i.test(url));
         return [...new Set(imageUrls)];
     }
@@ -138,7 +133,6 @@ class BingImageCreator {
         const encodedPrompt = encodeURIComponent(cleanPrompt);
         const body = new URLSearchParams({ q: cleanPrompt, qa: 'ds' }).toString();
 
-        // Coba rt=4 (flow terbaru Bing), fallback ke rt=3
         const rtParams = ['4', '3'];
         let requestId = null;
 
@@ -155,6 +149,9 @@ class BingImageCreator {
                 timeout: 60000
             });
 
+            // LOG detail untuk debug di server
+            console.log(`[BingImage] rt=${rt} status=${createResponse.status} location=${createResponse.headers.get('location') || 'none'}`);
+
             // Flow normal: Bing redirect ke URL dengan ?id=
             if ([301, 302, 303].includes(createResponse.status)) {
                 const redirectLocation = createResponse.headers.get('location');
@@ -163,7 +160,7 @@ class BingImageCreator {
                     const idFromRedirect = redirectUrl.searchParams.get('id');
                     if (idFromRedirect) {
                         requestId = idFromRedirect;
-                        // Kunjungi halaman antrean agar Bing mulai generate
+                        console.log(`[BingImage] Got requestId dari redirect: ${requestId}`);
                         await fetch(redirectUrl.toString(), {
                             headers: this.getHeaders(),
                             timeout: 60000
@@ -177,12 +174,17 @@ class BingImageCreator {
             if (createResponse.status === 200) {
                 const responseText = await createResponse.text();
 
-                // Cek cookie expired / perlu login
+                // LOG 800 char pertama agar bisa debug dari log Pterodactyl
+                console.log(`[BingImage] HTTP 200 body snippet (800 chars):\n${responseText.slice(0, 800)}`);
+
                 if (/sign in|login|SignIn|CookieConsent/i.test(responseText.slice(0, 500))) {
                     throw new Error('Sesi Bing ditolak atau kedaluwarsa. Perbarui salah satu cookie di BING_COOKIES.');
                 }
 
-                // Cari request ID di HTML response
+                if (/blockedPrompt|SafeSearch|unsafe/i.test(responseText.slice(0, 1000))) {
+                    throw new Error('Bing memblokir prompt karena SafeSearch. Coba prompt berbeda atau perbarui cookie.');
+                }
+
                 const idPatterns = [
                     /[?&]id=([A-Za-z0-9_-]{10,})/,
                     /"id"\s*:\s*"([A-Za-z0-9_-]{10,})"/,
@@ -194,33 +196,38 @@ class BingImageCreator {
                     const match = responseText.match(pattern);
                     if (match?.[1]) {
                         requestId = match[1];
+                        console.log(`[BingImage] Got requestId dari HTML: ${requestId}`);
                         break;
                     }
                 }
 
                 if (requestId) break;
+
+                console.log('[BingImage] Tidak ada ID di HTML, coba rt berikutnya...');
                 continue;
             }
 
-            // Status 412 = region block / cookie problem
             if (createResponse.status === 412) {
-                throw new Error('Sesi Bing ditolak (412). Cookie mungkin expired atau region diblokir. Perbarui BING_COOKIES.');
+                throw new Error('Sesi Bing ditolak (412). Cookie mungkin expired atau IP diblokir. Perbarui BING_COOKIES.');
             }
 
-            // Status 401/403
             if ([401, 403].includes(createResponse.status)) {
                 throw new Error('Sesi Bing ditolak atau kedaluwarsa. Perbarui salah satu cookie di BING_COOKIES.');
             }
         }
 
         if (!requestId) {
-            throw new Error('Bing tidak memberikan ID permintaan generasi. Struktur halaman mungkin berubah.');
+            throw new Error('Bing tidak memberikan ID permintaan generasi. Cek log [BingImage] di console untuk detail HTML response.');
         }
 
         const resultsUrl = `${BING_URL}/images/create/async/results/${encodeURIComponent(requestId)}?q=${encodedPrompt}`;
+        console.log(`[BingImage] Polling: ${resultsUrl}`);
+
         const deadline = Date.now() + 180000;
+        let pollCount = 0;
         while (Date.now() < deadline) {
             await sleep(2000);
+            pollCount++;
             const response = await fetch(resultsUrl, {
                 headers: this.getHeaders(),
                 timeout: 60000
@@ -230,10 +237,21 @@ class BingImageCreator {
             }
 
             const html = await response.text();
-            if (!html || html.includes('errorMessage')) continue;
+            console.log(`[BingImage] Poll ${pollCount}: length=${html.length}`);
+
+            if (!html || html.includes('errorMessage')) {
+                if (html.includes('errorMessage')) {
+                    const errMatch = html.match(/errorMessage[^"]*"([^"]+)"/);
+                    console.log(`[BingImage] errorMessage: ${errMatch?.[1] || 'unknown'}`);
+                }
+                continue;
+            }
 
             const imageUrls = this.parseImageUrls(html);
-            if (imageUrls.length) return imageUrls;
+            if (imageUrls.length) {
+                console.log(`[BingImage] Berhasil! ${imageUrls.length} gambar ditemukan.`);
+                return imageUrls;
+            }
         }
 
         throw new Error('Bing tidak menyelesaikan generasi dalam 3 menit.');
