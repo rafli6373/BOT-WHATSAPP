@@ -2136,7 +2136,11 @@ async function FurinaAutoTextToImage(prompt, targetMessage = null) {
         const imageResponse = await axios.get(imageUrls[0], {
             responseType: 'arraybuffer',
             timeout: 60000,
-            headers: { 'User-Agent': 'Mozilla/5.0' }
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                'Referer': 'https://www.bing.com/images/create/',
+                'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+            }
         });
         const imageBuffer = Buffer.from(imageResponse.data);
         if (imageBuffer.length < 1000) throw new Error('File gambar hasil generasi terlalu kecil.');
