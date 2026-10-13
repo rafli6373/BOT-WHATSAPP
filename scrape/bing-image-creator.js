@@ -97,6 +97,33 @@ class BingImageCreator {
         throw lastError || new Error('Generasi gambar Bing gagal.');
     }
 
+    // Download gambar dari Bing CDN dengan cookie autentikasi (wajib untuk server/datacenter IP)
+    static async downloadImage(url) {
+        const cookie = chooseCookie();
+        const cookieStr = cookie.startsWith('_U=') || cookie.includes(';') ? cookie : `_U=${cookie}`;
+        const fullCookie = cookieStr.includes('SRCHHPGUSR')
+            ? cookieStr
+            : `${cookieStr}; SRCHHPGUSR=HV=1&SRCHLANG=en&Adlt=OFF`;
+
+        const response = await fetch(url, {
+            headers: {
+                'User-Agent': BING_USER_AGENT,
+                'Referer': 'https://www.bing.com/images/create/',
+                'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.9',
+                'cookie': fullCookie,
+                'x-forwarded-for': randomResidentialIP()
+            },
+            timeout: 60000
+        });
+
+        if (!response.ok) {
+            throw new Error(`Gagal download gambar dari Bing CDN (HTTP ${response.status}).`);
+        }
+
+        return response.buffer();
+    }
+
     constructor(cookie = chooseCookie()) {
         if (typeof cookie !== 'string' || !cookie.trim()) {
             throw new Error('Cookie sesi Microsoft tidak valid.');
