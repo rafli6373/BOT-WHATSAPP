@@ -1,4 +1,4 @@
-﻿require('./settings')
+﻿﻿require('./settings')
 require('./lib/listmenu')
 const {
     downloadContentFromMessage,
@@ -60115,16 +60115,34 @@ await Furina.sendMessage(m.chat, {video: {url: hasilny.sd}, caption: vd})
                 responseType: 'arraybuffer',
                 timeout: 60000
             })
-            const audioBuffer = Buffer.from(ttsResp.data)
+            const mp3Buffer = Buffer.from(ttsResp.data)
+            // Convert MP3 ke OGG Opus — format native WhatsApp PTT (volume lebih keras)
+            const oggBuffer = await new Promise((resolve, reject) => {
+                const chunks = []
+                const ff = require('child_process').spawn('ffmpeg', [
+                    '-i', 'pipe:0',
+                    '-vn', '-c:a', 'libopus',
+                    '-b:a', '128k',
+                    '-af', 'volume=2.5',
+                    '-f', 'ogg', 'pipe:1'
+                ])
+                ff.stdout.on('data', c => chunks.push(c))
+                ff.stderr.on('data', () => {})
+                ff.on('close', code => code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error('ffmpeg error ' + code)))
+                ff.stdin.write(mp3Buffer)
+                ff.stdin.end()
+            }).catch(() => mp3Buffer) // fallback ke mp3 kalau ffmpeg gagal
+            const isOgg = oggBuffer !== mp3Buffer
             return Furina.sendMessage(m.chat, {
-                audio: audioBuffer,
-                mimetype: 'audio/mpeg',
+                audio: oggBuffer,
+                mimetype: isOgg ? 'audio/ogg; codecs=opus' : 'audio/mpeg',
                 ptt: true,
-                fileName: 'tts.mp3'
+                fileName: isOgg ? 'tts.ogg' : 'tts.mp3'
             }, { quoted: m })
         } catch (err) {
             return replyFurina('TTS gagal: ' + (err?.response?.status ? `HTTP ${err.response.status}` : err?.message))
         }
+
     }
     break
         case 'telestick': { //credit agan
