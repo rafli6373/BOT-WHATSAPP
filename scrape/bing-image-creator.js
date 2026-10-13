@@ -112,38 +112,96 @@ class BingImageCreator {
         if (!cleanPrompt) throw new Error('Prompt gambar kosong.');
 
         const encodedPrompt = encodeURIComponent(cleanPrompt);
-        const createUrl = `${BING_URL}/images/create?q=${encodedPrompt}&rt=3&FORM=GENCRE`;
         const body = new URLSearchParams({ q: cleanPrompt, qa: 'ds' }).toString();
-        const createResponse = await fetch(createUrl, {
-            method: 'POST',
-            headers: {
-                ...this.getHeaders(),
-                'content-type': 'application/x-www-form-urlencoded'
-            },
-            body,
-            redirect: 'manual',
-            timeout: 60000
-        });
 
-        const redirectLocation = createResponse.headers.get('location');
-        if (![301, 302, 303].includes(createResponse.status) || !redirectLocation) {
+        // Coba rt=4 dulu (flow baru Bing), fallback ke rt=3
+        const rtParams = ['4', '3'];
+        let requestId = null;
+
+        for (const rt of rtParams) {
+            const createUrl = `${BING_URL}/images/create?q=${encodedPrompt}&rt=${rt}&FORM=GENCRE`;
+            const createResponse = await fetch(createUrl, {
+                method: 'POST',
+                headers: {
+                    ...this.getHeaders(),
+                    'content-type': 'application/x-www-form-urlencoded'
+                },
+                body,
+                redirect: 'manual',
+                timeout: 60000
+            });
+
+            // Flow lama: Bing redirect ke URL dengan ?id=
+            if ([301, 302, 303].includes(createResponse.status)) {
+                const redirectLocation = createResponse.headers.get('location');
+                if (redirectLocation) {
+                    const redirectUrl = new URL(redirectLocation, BING_URL);
+                    const idFromRedirect = redirectUrl.searchParams.get('id');
+                    if (idFromRedirect) {
+                        requestId = idFromRedirect;
+                        // Kunjungi halaman antrean
+                        const redirectResponse = await fetch(redirectUrl.toString(), {
+                            headers: this.getHeaders(),
+                            timeout: 60000
+                        });
+                        if (!redirectResponse.ok) {
+                            throw new Error(`Gagal membuka antrean generasi Bing (HTTP ${redirectResponse.status}).`);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            // Flow baru: Bing return 200 dengan ID embedded di HTML atau header
+            if (createResponse.status === 200) {
+                const responseText = await createResponse.text();
+
+                // Cek cookie expired / perlu login
+                if (/sign in|login|SignIn|CookieConsent/i.test(responseText.slice(0, 500))) {
+                    throw new Error('Sesi Bing ditolak atau kedaluwarsa. Perbarui salah satu cookie di BING_COOKIES.');
+                }
+
+                // Cari request ID di HTML response
+                const idPatterns = [
+                    /[?&]id=([A-Za-z0-9_-]{10,})/,
+                    /"id"\s*:\s*"([A-Za-z0-9_-]{10,})"/,
+                    /async\/results\/([A-Za-z0-9_-]{10,})/,
+                    /data-id="([A-Za-z0-9_-]{10,})"/,
+                    /requestId['":\s]+([A-Za-z0-9_-]{10,})/i
+                ];
+                for (const pattern of idPatterns) {
+                    const match = responseText.match(pattern);
+                    if (match?.[1]) {
+                        requestId = match[1];
+                        break;
+                    }
+                }
+
+                if (requestId) break;
+
+                // Kalau tidak ada ID sama sekali, coba rt berikutnya
+                continue;
+            }
+
+            // Status 412 = cookie invalid / region block
+            if (createResponse.status === 412) {
+                throw new Error('Sesi Bing ditolak (412). Cookie mungkin expired atau region diblokir. Perbarui BING_COOKIES.');
+            }
+
+            // Status 401/403
+            if ([401, 403].includes(createResponse.status)) {
+                throw new Error('Sesi Bing ditolak atau kedaluwarsa. Perbarui salah satu cookie di BING_COOKIES.');
+            }
+
             const responseText = (await createResponse.text()).slice(0, 200);
-            if ([401, 403].includes(createResponse.status) || /sign in|login/i.test(responseText)) {
+            if (/sign in|login/i.test(responseText)) {
                 throw new Error('Sesi Bing ditolak atau kedaluwarsa. Perbarui salah satu cookie di BING_COOKIES.');
             }
             throw new Error(`Bing menolak permintaan generasi (HTTP ${createResponse.status}). ${responseText}`.trim());
         }
 
-        const redirectUrl = new URL(redirectLocation, BING_URL);
-        const requestId = redirectUrl.searchParams.get('id');
-        if (!requestId) throw new Error('Bing tidak memberikan ID permintaan generasi.');
-
-        const redirectResponse = await fetch(redirectUrl.toString(), {
-            headers: this.getHeaders(),
-            timeout: 60000
-        });
-        if (!redirectResponse.ok) {
-            throw new Error(`Gagal membuka antrean generasi Bing (HTTP ${redirectResponse.status}).`);
+        if (!requestId) {
+            throw new Error('Bing tidak memberikan ID permintaan generasi. Struktur halaman mungkin berubah.');
         }
 
         const resultsUrl = `${BING_URL}/images/create/async/results/${encodeURIComponent(requestId)}?q=${encodedPrompt}`;
