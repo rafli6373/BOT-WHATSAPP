@@ -2144,20 +2144,20 @@ async function FurinaAutoTextToImage(prompt, targetMessage = null) {
             throw new Error(`Resolusi hasil terlalu rendah: ${imageMetadata.width}x${imageMetadata.height}`);
         }
 
-        const catboxUrl = await uploadCatbox(
-            normalizedImage,
-            'autoaigc-generated.png',
-            'image/png'
-        );
-        const hasCatboxUrl = typeof catboxUrl === 'string' && /^https?:\/\//i.test(catboxUrl.trim());
-        if (!hasCatboxUrl) {
-            console.warn('[AutoAIGC text-to-image] Catbox tidak mengembalikan URL; mengirim gambar langsung.');
+        // Catbox upload bersifat opsional — jika gagal, kirim gambar langsung
+        let catboxUrl = null;
+        try {
+            catboxUrl = await uploadCatbox(normalizedImage, 'autoaigc-generated.png', 'image/png');
+        } catch (catboxError) {
+            console.warn('[AutoAIGC text-to-image] Catbox gagal, kirim gambar langsung:', catboxError?.message);
         }
+        const hasCatboxUrl = typeof catboxUrl === 'string' && /^https?:\/\//i.test(catboxUrl.trim());
 
         await Furina.sendMessage(targetChat, {
             image: hasCatboxUrl ? { url: catboxUrl.trim() } : normalizedImage,
             caption: `🎨 *Auto AI Image*\n\n📝 *Prompt:* ${safePrompt}`
         }, { quoted: targetMessage || m });
+
 
         await setStatusReaction('✅');
         return true;
