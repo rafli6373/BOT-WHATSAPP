@@ -1,4 +1,4 @@
-require('./settings')
+﻿require('./settings')
 require('./lib/listmenu')
 const {
     downloadContentFromMessage,
@@ -60097,26 +60097,36 @@ await Furina.sendMessage(m.chat, {video: {url: hasilny.sd}, caption: vd})
   }
   break
 //=========================================\\
-    case 'say': case 'tts': case 'gtts':{
-if (!text) return replyFurina('Where is the text?')
-            let texttts = text
-            const xeonrl = googleTTS.getAudioUrl(texttts, {
-                lang: "ID",
-                slow: false,
-                host: "https://translate.google.com",
-            })
-            return Furina.sendMessage(m.chat, {
-                audio: {
-                    url: xeonrl,
-                },
-                mimetype: 'audio/mp4',
-                ptt: true,
-                fileName: `${text}.mp3`,
+    case 'say': case 'tts': case 'gtts': {
+        if (!text) return replyFurina('Masukkan teks yang ingin diucapkan!\n\nContoh: ' + prefix + 'tts Halo, apa kabar?')
+        const fishApiKey = process.env.FISH_AUDIO_APIKEY?.trim()
+        if (!fishApiKey) return replyFurina('FISH_AUDIO_APIKEY belum ada di Vault.')
+        try {
+            const ttsResp = await axios.post('https://api.fish.audio/v1/tts', {
+                text: text,
+                reference_id: 'b8d594e696694b499aa12e32d0c1b618',
+                format: 'mp3'
             }, {
-                quoted: m,
+                headers: {
+                    'Authorization': `Bearer ${fishApiKey}`,
+                    'Content-Type': 'application/json',
+                    'model': 's2.1-pro-free'
+                },
+                responseType: 'arraybuffer',
+                timeout: 60000
             })
+            const audioBuffer = Buffer.from(ttsResp.data)
+            return Furina.sendMessage(m.chat, {
+                audio: audioBuffer,
+                mimetype: 'audio/mpeg',
+                ptt: true,
+                fileName: 'tts.mp3'
+            }, { quoted: m })
+        } catch (err) {
+            return replyFurina('TTS gagal: ' + (err?.response?.status ? `HTTP ${err.response.status}` : err?.message))
         }
-        break
+    }
+    break
         case 'telestick': { //credit agan
         	if (m.isGroup) return reply(mess.only.private)
         if (!isPrem) return replyprem(mess.premium)
