@@ -60199,8 +60199,19 @@ reply(`• *Mimpi :* ${anu.message.mimpi}\n• *Arti :* ${anu.message.arti}\n•
 }
 break
 case 'ramalanjodoh': case 'ramaljodoh': {
-if (!text) return reply(`Contoh : ${prefix + command} Dika, 7, 7, 2005, Novia, 16, 11, 2004`)
-let [nama1, tgl1, bln1, thn1, nama2, tgl2, bln2, thn2] = text.split`,`
+const formatRamalJodoh = `Format : ${prefix + command} Nama, tanggal, bulan, tahun, Nama Pasangan, tanggal, bulan, tahun\nContoh : ${prefix + command} Rafli, 10, 11, 2001, Indah, 14, 12, 2001`
+if (!text) return reply(formatRamalJodoh)
+const inputRamalJodoh = text.split`,`.map(item => item.trim())
+let [nama1, tgl1, bln1, thn1, nama2, tgl2, bln2, thn2] = inputRamalJodoh
+if (inputRamalJodoh.length === 7) {
+const pasanganDenganTanggal = inputRamalJodoh[4].match(/^(.+?)\s+(\d{1,2})$/)
+if (!pasanganDenganTanggal) return reply(formatRamalJodoh)
+nama2 = pasanganDenganTanggal[1].trim()
+tgl2 = pasanganDenganTanggal[2]
+bln2 = inputRamalJodoh[5]
+thn2 = inputRamalJodoh[6]
+}
+if (![7, 8].includes(inputRamalJodoh.length) || [nama1, tgl1, bln1, thn1, nama2, tgl2, bln2, thn2].some(item => !item)) return reply(formatRamalJodoh)
 let anu = await primbon.ramalan_jodoh(nama1, tgl1, bln1, thn1, nama2, tgl2, bln2, thn2)
 if (anu.status == false) return reply(anu.message)
 reply(`• *Nama Anda :* ${anu.message.nama_anda.nama}\n• *Lahir Anda :* ${anu.message.nama_anda.tgl_lahir}\n• *Nama Pasangan :* ${anu.message.nama_pasangan.nama}\n• *Lahir Pasangan :* ${anu.message.nama_pasangan.tgl_lahir}\n• *Hasil :* ${anu.message.result}\n• *Catatan :* ${anu.message.catatan}`)
