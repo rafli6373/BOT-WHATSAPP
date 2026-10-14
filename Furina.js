@@ -1,4 +1,4 @@
-﻿﻿require('./settings')
+﻿﻿﻿require('./settings')
 require('./lib/listmenu')
 const {
     downloadContentFromMessage,
@@ -44279,19 +44279,23 @@ case 'tebaklagu': {
 break
 //==================================================================
 case 'gemini': {
-  const prompt = text || q || body.replace(new RegExp(`^\\${prefix}gemini\\s*`, 'i'), '').trim();
+  const prompt = text || q || body.replace(new RegExp(`^\\\\${prefix}gemini\\\\s*`, 'i'), '').trim();
   if (!prompt) {
-    return replyFurina(`Mau nanya apa ke Gemini 3.8 Flash? 🤔\nSilakan masukkan pertanyaan atau prompt!\n\nContoh: *${prefix + command} jelaskan tentang lubang hitam*`);
+    return replyFurina(`Mau nanya apa ke Gemini 3.8 Flash? 🤔\nSilakan masukkan pertanyaan atau prompt!\n\nContoh: *${prefix + command} jelaskan tentang lubang hitam*`).catch(() => reply(`Mau nanya apa ke Gemini 3.8 Flash? 🤔\nSilakan masukkan pertanyaan atau prompt!`));
   }
 
   await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {});
 
   try {
     const resText = await handleGemini(prompt);
-    await replyFurina(resText);
+    await replyFurina(resText).catch(async () => {
+      await reply(resText).catch(() => {});
+    });
   } catch (err) {
-    console.error('[Gemini] Error:', err);
-    await replyFurina(`⚠️ Terjadi kesalahan saat memproses Gemini:\n${err.message}`);
+    console.error('[Gemini] Error:', err?.message || err);
+    await replyFurina(`⚠️ Terjadi kesalahan saat memproses Gemini:\n${err?.message || err}`).catch(async () => {
+      await reply(`⚠️ Terjadi kesalahan saat memproses Gemini:\n${err?.message || err}`).catch(() => {});
+    });
   }
 }
 break
