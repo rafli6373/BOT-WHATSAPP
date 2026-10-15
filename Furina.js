@@ -1,4 +1,4 @@
-﻿﻿﻿require('./settings')
+﻿﻿require('./settings')
 require('./lib/listmenu')
 const {
     downloadContentFromMessage,
@@ -20,6 +20,7 @@ const _remFs = require("fs");
 const _remPath = require("path");
 const { tiktok } = require('./scrape/tiktok');
 const ai = require('./scrape/ai'); // Sesuaikan path scraper kamu
+const { askHy4 } = require('./scrape/hy4');
 const { getAyatKalam } = require('./scrape/alquran');
 const _remTempDir = _remPath.join(process.cwd(), 'temp');
 if (!_remFs.existsSync(_remTempDir)) _remFs.mkdirSync(_remTempDir, { recursive: true });
@@ -393,7 +394,7 @@ function saveAutoClose() {
 const DB_FILE = path.join(__dirname, 'database', 'database.json');
 const UNLIMITED_LIMIT_SENTINEL = '__FURINA_UNLIMITED__';
 const PREMIUM_QUOTA_COMMANDS = new Set([
-    'furina2', 'furina3', 'furinabrat', 'ai', 'ai2', 'aio', 'alightmotionv2', 'allinone',
+    'furina2', 'furina3', 'furinabrat', 'ai', 'ai2', 'aio', 'hy4', 'alightmotionv2', 'allinone',
     'amprem2', 'an1', 'an1dl', 'applemaps', 'ask', 'bypas', 'bypass', 'caritempat', 'ccgen',
     'cekfemboy', 'colorize', 'denoise', 'dl', 'enhance', 'facebook', 'facebookvid', 'fakebankjago',
     'fakegc', 'fakeig', 'fakelobby', 'fakelobbyml', 'fakeml', 'fakenotif', 'fakewafat', 'fb',
@@ -23893,6 +23894,40 @@ case 'anime_download': {
     replyFurina(teks.trim())
 }
 break
+case 'hy4': {
+    if (!text.trim()) {
+        return replyFurina(`❓ *Tanyakan sesuatu ke Hunyuan AI.*\n\nContoh: *${prefix}hy4 Jelaskan cara kerja fotosintesis*\n💡 Tambahkan *--think* untuk melihat proses penalaran.`);
+    }
+
+    const biaya = 1;
+    const userDb = global.db?.users?.[m.sender];
+    if (userDb && typeof userDb.limit === 'number' && userDb.limit < biaya) {
+        return replyFurina(`❌ Limit kamu tidak cukup untuk menggunakan Hy4.\n\n💡 Butuh: ${biaya} Limit`);
+    }
+
+    await Furina.sendPresenceUpdate('composing', m.chat).catch(() => {});
+    await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {});
+
+    try {
+        const wantsThinking = text.includes('--think') || text.includes('--deep');
+        const cleanPrompt = text.replace(/--(think|deep)/gi, '').trim();
+        const answer = await askHy4(cleanPrompt, { includeThinking: wantsThinking });
+        if (userDb && typeof userDb.limit === 'number') {
+            userDb.limit -= biaya;
+        }
+        await replyFurina(`${answer}\n\n━━━━━━━━━━━━━━━\n🤖 *Model:* Hunyuan Hy4\n💸 *Biaya:* ${biaya} Limit`).catch(() => {
+            reply(`${answer}\n\n━━━━━━━━━━━━━━━\n🤖 *Model:* Hunyuan Hy4`);
+        });
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
+    } catch (error) {
+        console.error('[HY4 AI ERROR]', error);
+        await Furina.sendMessage(m.chat, { react: { text: '💢', key: m.key } }).catch(() => {});
+        await replyFurina(`❌ Gagal mendapatkan jawaban dari Hy4.\n\n${error.message}`).catch(() => {
+            reply(`❌ Gagal mendapatkan jawaban dari Hy4.\n\n${error.message}`);
+        });
+    }
+}
+break;
 case 'ai':
 case 'ask':
 case 'gpt': {
@@ -30840,6 +30875,7 @@ case 'menu': {
         title: "🛠️ TOOLS & AI",
         rows: [
             { title: "🤖 AI MENU", description: "Fitur kecerdasan buatan", id: `${prefix}aimenu` },
+            { title: "🧠 HUNYUAN HY4", description: "Tanya AI Hy4 dengan pencarian web", id: `${prefix}hy4` },
             { title: "📝 STICKER MENU", description: "Kumpulan fitur pembuat sticker", id: `${prefix}stickermenu` },
             { title: "🔍 STALKER MENU", description: "Fitur stalking media sosial", id: `${prefix}stalkermenu` },
             { title: "🖥️ DATABASE MENU", description: "Fitur manajemen database", id: `${prefix}databasemenu` },
@@ -31285,6 +31321,7 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}simi
 │⦿ 〔 _${prefix}Furina2
 │⦿ 〔 _${prefix}ai
+│⦿ 〔 _${prefix}hy4
 │⦿ 〔 _${prefix}prodia
 │⦿ 〔 _${prefix}ocr
 │⦿ 〔 _${prefix}emi-ai
@@ -31684,6 +31721,10 @@ case 'help': {
         case 'openai':
         case 'ai':
             info = `📌 *Fitur:* AI Chat\n📝 *Fungsi:* Mengobrol dengan kecerdasan buatan.\n💡 *Penggunaan:* *${prefix}${cmd} <pertanyaan>*\n📋 *Contoh:* *${prefix}${cmd} buatin kode javascript untuk bot wa*`;
+            break;
+
+        case 'hy4':
+            info = `📌 *Fitur:* Hunyuan Hy4 AI\n📝 *Fungsi:* Menjawab pertanyaan dengan AI Hy4 dan pencarian web.\n💡 *Penggunaan:* *${prefix}hy4 <pertanyaan>*\n📋 *Contoh:* *${prefix}hy4 Jelaskan berita teknologi terbaru*`;
             break;
 
         case 'allmenu':

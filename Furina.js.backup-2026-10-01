@@ -1,4 +1,4 @@
-﻿﻿﻿require('./settings')
+﻿require('./settings')
 require('./lib/listmenu')
 const {
     downloadContentFromMessage,
@@ -21,6 +21,7 @@ const _remPath = require("path");
  const { playMusic } = require('./scrape/ytPlayer')
 const { tiktok } = require('./scrape/tiktok');
 const ai = require('./scrape/ai'); // Sesuaikan path scraper kamu
+const { askHy4 } = require('./scrape/hy4');
 const _remTempDir = _remPath.join(process.cwd(), 'temp');
 if (!_remFs.existsSync(_remTempDir)) _remFs.mkdirSync(_remTempDir, { recursive: true });
 const { absenList, saveAbsen, resetAbsen } = require('./lib/absen');
@@ -23391,6 +23392,38 @@ case 'anime_download': {
 
     teks += '\n⬅️ Kembali:\n.anime_latest'
     replyFurina(teks.trim())
+}
+break
+case 'hy4': {
+    if (!text.trim()) {
+        return replyFurina(`❓ *Tanyakan sesuatu ke Hunyuan AI.*\n\nContoh: *${prefix}hy4 Jelaskan cara kerja fotosintesis*`);
+    }
+
+    const biaya = 1;
+    const userDb = global.db?.users?.[m.sender];
+    if (userDb && typeof userDb.limit === 'number' && userDb.limit < biaya) {
+        return replyFurina(`❌ Limit kamu tidak cukup untuk menggunakan Hy4.\n\n💡 Butuh: ${biaya} Limit`);
+    }
+
+    await Furina.sendPresenceUpdate('composing', m.chat).catch(() => {});
+    await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {});
+
+    try {
+        const answer = await askHy4(text.trim(), { includeThinking: false });
+        if (userDb && typeof userDb.limit === 'number') {
+            userDb.limit -= biaya;
+        }
+        await replyFurina(`${answer}\n\n━━━━━━━━━━━━━━━\n🤖 *Model:* Hunyuan Hy4 (High Reasoning + Web Search)\n💸 *Biaya:* ${biaya} Limit`).catch(() => {
+            reply(`${answer}\n\n━━━━━━━━━━━━━━━\n🤖 *Model:* Hunyuan Hy4 (High Reasoning + Web Search)`);
+        });
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
+    } catch (error) {
+        console.error('[HY4 AI ERROR]', error);
+        await Furina.sendMessage(m.chat, { react: { text: '💢', key: m.key } }).catch(() => {});
+        await replyFurina(`❌ Gagal mendapatkan jawaban dari Hy4.\n\n${error.message}`).catch(() => {
+            reply(`❌ Gagal mendapatkan jawaban dari Hy4.\n\n${error.message}`);
+        });
+    }
 }
 break
 case 'ai':
