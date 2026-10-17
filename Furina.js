@@ -19,6 +19,7 @@ const salam = moment(Date.now()).tz('Asia/Jakarta').locale('id').format('a')
 const _remFs = require("fs");
 const _remPath = require("path");
 const { tiktok } = require('./scrape/tiktok');
+const { tiktokDl } = require('./scrape/scraper1');
 const ai = require('./scrape/ai'); // Sesuaikan path scraper kamu
 const { askHy4 } = require('./scrape/hy4');
 const { getAyatKalam } = require('./scrape/alquran');
@@ -37237,17 +37238,52 @@ case 'tiktok': {
         }
 
         // JIKA POSTINGAN ADALAH VIDEO
-        const videoUrl = result.download[0];
-        if (!videoUrl) throw new Error('Yah, link videonya gak ketemu!');
-
         const audioUrl = result.music?.url; 
         
-        // GET DATA KE BUFFER MEMORY (TANPA FFMPEG & TANPA FS)
-        const vidResponse = await axios.get(videoUrl, {
-            responseType: 'arraybuffer',
-            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
-        });
-        const vidBuffer = Buffer.from(vidResponse.data, 'binary');
+        // TikTok may reject one CDN URL with 403 while another URL is still usable.
+        const videoUrls = [...new Set(result.download || [])];
+        if (videoUrls.length === 0) throw new Error('Yah, link videonya gak ketemu!');
+
+        const downloadErrors = [];
+        const tryDownload = async (urls, source = '') => {
+            for (const videoUrl of urls) {
+                try {
+                    const vidResponse = await axios.get(videoUrl, {
+                        responseType: 'arraybuffer',
+                        headers: {
+                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+                            'Referer': 'https://www.tiktok.com/',
+                            'Accept': '*/*'
+                        }
+                    });
+                    if (!vidResponse.data?.length) throw new Error('Respons video kosong');
+                    return Buffer.from(vidResponse.data);
+                } catch (err) {
+                    const prefix = source ? `${source} ` : '';
+                    downloadErrors.push(err.response?.status
+                        ? `${prefix}HTTP ${err.response.status}`
+                        : `${prefix}${err.message}`);
+                }
+            }
+            return null;
+        };
+
+        let vidBuffer = await tryDownload(videoUrls);
+        if (!vidBuffer) {
+            try {
+                const fallback = await tiktokDl(urlTiktok);
+                const fallbackUrls = (fallback.data || [])
+                    .filter(item => item.type !== 'watermark')
+                    .map(item => item.url)
+                    .filter(Boolean);
+                vidBuffer = await tryDownload(fallbackUrls, 'fallback');
+            } catch (err) {
+                downloadErrors.push(`fallback downloader: ${err.message}`);
+            }
+        }
+        if (!vidBuffer) {
+            throw new Error(`Unduhan video gagal (${downloadErrors.join(', ')}).`);
+        }
 
         global.db.users[m.sender].limit -= biaya;
         let sisa = global.db.users[m.sender].limit;

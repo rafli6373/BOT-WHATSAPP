@@ -55,22 +55,26 @@ async function tiktokDl(url) {
 					hd: 1
 				}
 			})).data.data
+			if (!res) throw new Error('TikWM tidak mengembalikan data video.');
 			if (res?.duration == 0) {
-				res.images.map(v => {
-					data.push({ type: 'photo', url: v })
+				(res.images || []).forEach(v => {
+					if (v) data.push({ type: 'photo', url: v })
 				})
 			} else {
-				data.push({
-					type: 'watermark',
-					url: 'https://www.tikwm.com' + res?.wmplay || "/undefined",
-				}, {
-					type: 'nowatermark',
-					url: 'https://www.tikwm.com' + res?.play || "/undefined",
-				}, {
-					type: 'nowatermark_hd',
-					url: 'https://www.tikwm.com' + res?.hdplay || "/undefined"
-				})
+				for (const [type, mediaUrl] of [
+					['watermark', res.wmplay],
+					['nowatermark', res.play],
+					['nowatermark_hd', res.hdplay]
+				]) {
+					if (mediaUrl) {
+						data.push({
+							type,
+							url: new URL(mediaUrl, 'https://www.tikwm.com').href
+						})
+					}
+				}
 			}
+			if (data.length === 0) throw new Error('TikWM tidak menyediakan URL media untuk video ini.');
 			let json = {
 				status: true,
 				title: res.title,
@@ -85,11 +89,11 @@ async function tiktokDl(url) {
 				size_nowm_hd: res.hd_size,
 				data: data,
 				music_info: {
-					id: res.music_info.id,
-					title: res.music_info.title,
-					author: res.music_info.author,
-					album: res.music_info.album ? res.music_info.album : null,
-					url: 'https://www.tikwm.com' + res.music || res.music_info.play
+					id: res.music_info?.id,
+					title: res.music_info?.title,
+					author: res.music_info?.author,
+					album: res.music_info?.album || null,
+					url: res.music_info?.play || null
 				},
 				stats: {
 					views: formatNumber(res.play_count),
@@ -99,15 +103,15 @@ async function tiktokDl(url) {
 					download: formatNumber(res.download_count)
 				},
 				author: {
-					id: res.author.id,
-					fullname: res.author.unique_id,
-					nickname: res.author.nickname,
-					avatar: 'https://www.tikwm.com' + res.author.avatar
+					id: res.author?.id,
+					fullname: res.author?.unique_id,
+					nickname: res.author?.nickname,
+					avatar: res.author?.avatar ? new URL(res.author.avatar, 'https://www.tikwm.com').href : null
 				}
 			}
 			resolve(json)
 		} catch (e) {
-			
+			reject(e)
 		}
 	});
 }
