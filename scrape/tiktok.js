@@ -95,21 +95,25 @@ async function tiktok(url) {
   const isImage = !!detail.imagePost
 
   let download = []
+  let imageDownloads = []
   if (isImage) {
-    const rawImages = (detail.imagePost.images || []).map(img => img?.imageURL?.urlList?.[0]).filter(Boolean)
-    
-    // Deduplikasi ketat berdasarkan path URL asli (mengabaikan beda query parameter token)
     const seenPaths = new Set()
-    download = rawImages.filter(urlStr => {
-      try {
-        const pathname = new URL(urlStr).pathname
-        if (seenPaths.has(pathname)) return false
-        seenPaths.add(pathname)
+    imageDownloads = (detail.imagePost.images || [])
+      .map(img => [...new Set(img?.imageURL?.urlList || [])].filter(Boolean))
+      .filter(urls => {
+        const firstUrl = urls[0]
+        if (!firstUrl) return false
+        try {
+          const pathname = new URL(firstUrl).pathname
+          if (seenPaths.has(pathname)) return false
+          seenPaths.add(pathname)
+        } catch (_) {
+          if (seenPaths.has(firstUrl)) return false
+          seenPaths.add(firstUrl)
+        }
         return true
-      } catch (_) {
-        return !seenPaths.has(urlStr) && (seenPaths.add(urlStr), true)
-      }
-    })
+      })
+    download = imageDownloads.map(urls => urls[0])
   } else {
     download = [detail.video?.downloadAddr, detail.video?.playAddr].filter(Boolean)
     
@@ -133,6 +137,7 @@ async function tiktok(url) {
     region: detail.locationCreated || null,
     duration: `${detail.video?.duration || detail.music?.duration || 0} second`,
     cover: detail.video?.cover || detail.video?.originCover || null,
+    imageDownloads,
     stats: {
       like: detail.stats?.diggCount || 0,
       views: detail.stats?.playCount || 0,

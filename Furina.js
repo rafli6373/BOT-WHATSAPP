@@ -37200,22 +37200,63 @@ case 'tiktok': {
         
         // JIKA POSTINGAN ADALAH SLIDESHOW (GAMBAR)
         if (!result.isVideo) {
-            const slideLinks = [...new Set(result.download || [])];
-            
-            if (!slideLinks || slideLinks.length === 0) throw new Error('Gambar tidak ditemukan!');
+            const slideSources = result.imageDownloads?.length
+                ? result.imageDownloads
+                : (result.download || []).map(imgUrl => [imgUrl]);
 
-            let cards = await Promise.all(
-                slideLinks.map(async (imgUrl, i) => ({
+            if (slideSources.length === 0) throw new Error('Gambar tidak ditemukan!');
+
+            const cards = [];
+            for (let i = 0; i < slideSources.length; i++) {
+                let imageBuffer;
+                const imageErrors = [];
+
+                for (const imgUrl of slideSources[i]) {
+                    for (let attempt = 0; attempt < 2; attempt++) {
+                        try {
+                            const response = await axios.get(imgUrl, {
+                                responseType: 'arraybuffer',
+                                timeout: 30000,
+                                headers: {
+                                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+                                    'Referer': 'https://www.tiktok.com/',
+                                    'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+                                }
+                            });
+                            const contentType = response.headers['content-type'] || '';
+                            if (!response.data?.length || !contentType.startsWith('image/')) {
+                                throw new Error(`Respons gambar tidak valid (${contentType || 'content-type kosong'})`);
+                            }
+                            imageBuffer = Buffer.from(response.data);
+                            break;
+                        } catch (err) {
+                            imageErrors.push(err.response?.status
+                                ? `HTTP ${err.response.status}`
+                                : err.message);
+                        }
+                    }
+                    if (imageBuffer) break;
+                }
+
+                if (!imageBuffer) {
+                    throw new Error(`Gagal mengunduh gambar ${i + 1} (${imageErrors.join(', ')}).`);
+                }
+
+                const media = await prepareWAMessageMedia(
+                    { image: imageBuffer },
+                    { upload: Furina.waUploadToServer }
+                );
+                cards.push({
                     header: proto.Message.InteractiveMessage.Header.create({
-                        ...(await prepareWAMessageMedia({ image: { url: imgUrl } }, { upload: Furina.waUploadToServer })),
+                        ...media,
                         title: '',
-                        subtitle: `Nih fotonya (${i + 1}/${slideLinks.length})`,
+                        subtitle: `Nih fotonya (${i + 1}/${slideSources.length})`,
                         hasMediaAttachment: false
                     }),
                     body: { text: '' },
                     nativeFlowMessage: { buttons: [] }
-                }))
-            );
+                });
+            }
 
             global.db.users[m.sender].limit -= biaya;
             let sisa = global.db.users[m.sender].limit;
