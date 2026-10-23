@@ -31315,6 +31315,7 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}adminonly
 │⦿ 〔 _${prefix}autowelcome on/off
 │⦿ 〔 _${prefix}autogoodbye on/off
+│⦿ 〔 _${prefix}autogempa on/off
 │⦿ 〔 _${prefix}antilink
 │⦿ 〔 _${prefix}antiwame
 │⦿ 〔 _${prefix}linkgc
