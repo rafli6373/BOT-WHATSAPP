@@ -155,6 +155,100 @@ const autosahurFile = './database/autosahur.json'
 if (!fs.existsSync(autosahurFile)) {
     fs.writeFileSync(autosahurFile, '{}')
 }
+const autoGempaFile = './database/autogempa.json'
+if (!fs.existsSync(autoGempaFile)) {
+    fs.writeFileSync(autoGempaFile, '{}')
+}
+let autoGempaGroups = JSON.parse(fs.readFileSync(autoGempaFile, 'utf-8'))
+let autoGempaCronStarted = false
+let autoGempaPollRunning = false
+
+function saveAutoGempaGroups() {
+    fs.writeFileSync(autoGempaFile, JSON.stringify(autoGempaGroups, null, 2))
+}
+
+async function fetchLatestGempa() {
+    const response = await axios.get(
+        'https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json',
+        { timeout: 15000 }
+    )
+    const gempa = response.data?.Infogempa?.gempa
+    if (!gempa || !gempa.Tanggal || !gempa.Jam || !gempa.Coordinates) {
+        throw new Error('Format data gempa BMKG tidak valid')
+    }
+    return gempa
+}
+
+function getGempaId(gempa) {
+    return [gempa.Tanggal, gempa.Jam, gempa.Coordinates, gempa.Magnitude].join('|')
+}
+
+function formatGempaMessage(gempa) {
+    return `🌍 *Info Gempa Terkini — BMKG*\n\n` +
+        `> 📅 Tanggal: *${gempa.Tanggal}*\n` +
+        `> 🕐 Jam: *${gempa.Jam}*\n` +
+        `> 📐 Koordinat: *${gempa.Coordinates}*\n` +
+        `> 📍 Lintang: *${gempa.Lintang}*\n` +
+        `> 📍 Bujur: *${gempa.Bujur}*\n` +
+        `> 💥 Magnitude: *${gempa.Magnitude}*\n` +
+        `> 🔽 Kedalaman: *${gempa.Kedalaman}*\n` +
+        `> 🗺️ Wilayah: *${gempa.Wilayah}*\n` +
+        `> ⚠️ Potensi: *${gempa.Potensi}*\n` +
+        `> 🏠 Dirasakan: *${gempa.Dirasakan}*\n\n` +
+        `_Sumber: BMKG Indonesia_`
+}
+
+async function sendAutoGempa(Furina, groupId, gempa) {
+    const textGempa = formatGempaMessage(gempa)
+    if (gempa.Shakemap) {
+        const shakemapUrl = `https://data.bmkg.go.id/DataMKG/TEWS/${gempa.Shakemap}`
+        try {
+            const imageResponse = await axios.get(shakemapUrl, {
+                responseType: 'arraybuffer',
+                timeout: 15000
+            })
+            await Furina.sendMessage(groupId, {
+                image: Buffer.from(imageResponse.data),
+                caption: textGempa
+            })
+            return
+        } catch (error) {
+            console.error(`[Auto Gempa] Gagal mengirim shakemap ke ${groupId}:`, error)
+        }
+    }
+    await Furina.sendMessage(groupId, { text: textGempa })
+}
+
+function startAutoGempa(Furina) {
+    if (autoGempaCronStarted) return
+    autoGempaCronStarted = true
+    cron.schedule('*/1 * * * *', async () => {
+        if (autoGempaPollRunning) return
+        const groupIds = Object.keys(autoGempaGroups)
+            .filter(groupId => autoGempaGroups[groupId]?.enabled)
+        if (groupIds.length === 0) return
+
+        autoGempaPollRunning = true
+        try {
+            const gempa = await fetchLatestGempa()
+            const gempaId = getGempaId(gempa)
+            for (const groupId of groupIds) {
+                if (autoGempaGroups[groupId].lastEventId === gempaId) continue
+                try {
+                    await sendAutoGempa(Furina, groupId, gempa)
+                    autoGempaGroups[groupId].lastEventId = gempaId
+                    saveAutoGempaGroups()
+                } catch (error) {
+                    console.error(`[Auto Gempa] Gagal mengirim notifikasi ke ${groupId}:`, error)
+                }
+            }
+        } catch (error) {
+            console.error('[Auto Gempa] Gagal mengambil data BMKG:', error)
+        } finally {
+            autoGempaPollRunning = false
+        }
+    }, { scheduled: true, timezone: 'Asia/Jakarta' })
+}
 let antiNSFWGroups = [];
 if (fs.existsSync(dbGroupsFile)) {
     antiNSFWGroups = JSON.parse(fs.readFileSync(dbGroupsFile));
@@ -561,6 +655,7 @@ try {
 
  // await sleep(2000)  // 1000 = 1 detik
   startAutoSahur(Furina)
+ startAutoGempa(Furina)
   
         const { type, quotedMsg, mentioned, now, fromMe } = m
         const rawBody = (m.mtype === 'conversation') ? m.message.conversation : (m.mtype == 'imageMessage') ? m.message.imageMessage.caption : (m.mtype == 'videoMessage') ? m.message.videoMessage.caption : (m.mtype == 'extendedTextMessage') ? m.message.extendedTextMessage.text : (m.mtype == 'buttonsResponseMessage') ? m.message.buttonsResponseMessage.selectedButtonId : (m.mtype == 'listResponseMessage') ? m.message.listResponseMessage.singleSelectReply.selectedRowId : (m.mtype == 'templateButtonReplyMessage') ? m.message.templateButtonReplyMessage.selectedId : (m.mtype == 'messageContextInfo') ? (m.message.buttonsResponseMessage?.selectedButtonId || m.message.listResponseMessage?.singleSelectReply.selectedRowId || m.text) : `.`
@@ -14453,30 +14548,11 @@ case 'earthquake': {
     Furina.sendMessage(m.chat, { react: { text: "🕕", key: m.key } })
 
     try {
-        const axios = require('axios')
-        const response = await axios.get(
-            "https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json",
-            { timeout: 15000 }
-        );
-
-        const g = response.data.Infogempa.gempa;
+        const g = await fetchLatestGempa()
         const shakemapUrl = g.Shakemap
             ? `https://data.bmkg.go.id/DataMKG/TEWS/${g.Shakemap}`
-            : null;
-
-        const textGempa = 
-            `🌍 *Info Gempa Terkini — BMKG*\n\n` +
-            `> 📅 Tanggal: *${g.Tanggal}*\n` +
-            `> 🕐 Jam: *${g.Jam}*\n` +
-            `> 📐 Koordinat: *${g.Coordinates}*\n` +
-            `> 📍 Lintang: *${g.Lintang}*\n` +
-            `> 📍 Bujur: *${g.Bujur}*\n` +
-            `> 💥 Magnitude: *${g.Magnitude}*\n` +
-            `> 🔽 Kedalaman: *${g.Kedalaman}*\n` +
-            `> 🗺️ Wilayah: *${g.Wilayah}*\n` +
-            `> ⚠️ Potensi: *${g.Potensi}*\n` +
-            `> 🏠 Dirasakan: *${g.Dirasakan}*\n\n` +
-            `_Sumber: BMKG Indonesia_`;
+            : null
+        const textGempa = formatGempaMessage(g)
 
         await Furina.sendMessage(m.chat, { react: { text: "✅", key: m.key } })
 
@@ -14503,6 +14579,43 @@ case 'earthquake': {
         await Furina.sendMessage(m.chat, { react: { text: "❌", key: m.key } })
         replyFurina(`❌ *Gagal mengambil data gempa*\n\n> ${e.message || "Coba lagi nanti"}`);
     }
+}
+break;
+case 'autogempa': {
+    if (!m.isGroup) return replyFurina('Fitur ini hanya bisa digunakan di grup.')
+    if (!isAdmins && !DinzTheCreator) return replyFurina('Perintah ini khusus admin grup dan owner.')
+
+    const groupSetting = autoGempaGroups[m.chat]
+    if (args[0] === 'on') {
+        if (groupSetting?.enabled) return replyFurina('✅ Notifikasi autogempa sudah aktif di grup ini.')
+        try {
+            const gempa = await fetchLatestGempa()
+            autoGempaGroups[m.chat] = {
+                enabled: true,
+                lastEventId: getGempaId(gempa)
+            }
+            saveAutoGempaGroups()
+            return replyFurina('✅ Notifikasi autogempa aktif. Info gempa BMKG yang terdeteksi berikutnya akan dikirim ke grup ini.')
+        } catch (error) {
+            console.error('[Auto Gempa] Gagal mengaktifkan notifikasi:', error)
+            return replyFurina('❌ Autogempa gagal diaktifkan. Data BMKG tidak dapat diambil atau pengaturan gagal disimpan. Coba lagi nanti.')
+        }
+    }
+
+    if (args[0] === 'off') {
+        if (!groupSetting?.enabled) return replyFurina('ℹ️ Notifikasi autogempa memang sedang nonaktif.')
+        autoGempaGroups[m.chat] = { ...groupSetting, enabled: false }
+        saveAutoGempaGroups()
+        return replyFurina('❌ Notifikasi autogempa dinonaktifkan di grup ini.')
+    }
+
+    const status = groupSetting?.enabled ? '✅ Aktif' : '❌ Nonaktif'
+    return replyFurina(
+        `Status autogempa: *${status}*\n\n` +
+        `Gunakan:\n` +
+        `• ${prefix}autogempa on — aktifkan notifikasi\n` +
+        `• ${prefix}autogempa off — matikan notifikasi`
+    )
 }
 break;
 case 'bypass':
