@@ -98,6 +98,12 @@ Edit file `settings.js` untuk mengatur:
 
 Untuk menggunakan resolver LootLabs resmi, atur `BYPASS_TOOLS_API_KEY` di `.env`, secret vault, atau environment Pterodactyl; `settings.js` memuatnya ke `global.BYPASS_TOOLS_API_KEY`. Jika harus mengaturnya langsung di `settings.js`, isi `global.BYPASS_TOOLS_API_KEY` di sana, tetapi jangan commit file yang berisi key. Fitur memakai endpoint API resmi (`api.bypass.tools`); scraping otomatis terhadap situs webnya tidak digunakan dan cookie browser tidak diperlukan.
 
+Command `.hy4 <pertanyaan>` menggunakan Hunyuan Hy4 dan pencarian web. Command ini khusus pengguna Premium dan memakai 1 limit per pertanyaan. Sebelum digunakan, atur cookie sesi akun Tencent AI milik Anda sebagai `HY4_COOKIE` di `.env`, secret vault, atau environment hosting. Jangan menaruh cookie langsung di source code atau membagikannya.
+
+### Notifikasi autogempa
+
+Admin grup dapat mengaktifkan notifikasi gempa BMKG dengan `.autogempa on` dan mematikannya dengan `.autogempa off`. Bot memeriksa feed gempa BMKG setiap menit dan mengirimkan data gempa terbaru beserta shakemap (jika tersedia) ke grup yang mengaktifkan fitur. Status tersimpan per grup di `database/autogempa.json`. Saat fitur diaktifkan, data gempa yang sedang tampil dijadikan patokan agar tidak langsung mengirim notifikasi lama.
+
 ---
 
 ## 🧹 Maintenance & Pembersihan Cache

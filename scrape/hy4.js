@@ -11,7 +11,7 @@ async function askHy4(prompt, options = {}) {
   }
 
   if (!cookie) {
-    throw new Error("HY4_APIKEY belum dikonfigurasi di Railway Vault.");
+    throw new Error("HY4_APIKEY belum dikonfigurasi di .env atau Vault.");
   }
   if (typeof prompt !== "string" || !prompt.trim()) {
     throw new Error("Pertanyaan tidak boleh kosong.");

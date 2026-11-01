@@ -15,3 +15,6 @@ yarn-debug.log*
 
 # Local credentials and generated keys
 fw_keys.json
+vault-secrets-backup.json
+credentials.json
+.env.generated

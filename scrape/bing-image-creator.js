@@ -32,15 +32,42 @@ function extractSessionCookies(response) {
 }
 
 function getCookiePool() {
-    const rawPool = process.env.BING_COOKIES?.trim();
+    const rawPool = process.env.BING_COOKIES;
     let cookies = [];
 
     if (rawPool) {
-        try {
-            const parsed = JSON.parse(rawPool);
-            cookies = Array.isArray(parsed) ? parsed : [parsed];
-        } catch {
-            cookies = rawPool.split(/\r?\n/).filter(cookie => cookie.trim());
+        if (Array.isArray(rawPool)) {
+            cookies = rawPool;
+        } else if (typeof rawPool === 'string') {
+            const trimmed = rawPool.trim();
+            let parsed = null;
+            try {
+                parsed = JSON.parse(trimmed);
+            } catch {
+                if (trimmed.includes('\\"')) {
+                    try {
+                        parsed = JSON.parse(trimmed.replace(/\\"/g, '"'));
+                    } catch {}
+                }
+            }
+
+            if (Array.isArray(parsed)) {
+                cookies = parsed;
+            } else if (typeof parsed === 'string') {
+                try {
+                    const inner = JSON.parse(parsed);
+                    if (Array.isArray(inner)) cookies = inner;
+                    else cookies = [parsed];
+                } catch {
+                    cookies = [parsed];
+                }
+            } else {
+                cookies = trimmed
+                    .replace(/^[\[\s]+|[\]\s]+$/g, '')
+                    .split(/\r?\n/)
+                    .map(c => c.replace(/^[\\"'`\s]+|[\\"'`\s]+$/g, '').trim())
+                    .filter(Boolean);
+            }
         }
     }
 

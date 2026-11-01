@@ -1,4 +1,4 @@
-﻿require('./settings')
+require('./settings')
 require('./lib/listmenu')
 const {
     downloadContentFromMessage,
@@ -60712,7 +60712,7 @@ await Furina.sendMessage(m.chat, {video: {url: hasilny.sd}, caption: vd})
     case 'say': case 'tts': case 'gtts': {
         if (!text) return replyFurina('Masukkan teks yang ingin diucapkan!\n\nContoh: ' + prefix + 'tts Halo, apa kabar?')
         const fishApiKey = process.env.FISH_AUDIO_APIKEY?.trim()
-        if (!fishApiKey) return replyFurina('FISH_AUDIO_APIKEY belum ada di Vault.')
+        if (!fishApiKey) return replyFurina('FISH_AUDIO_APIKEY belum dikonfigurasi di .env atau Vault.')
         try {
             const ttsResp = await axios.post('https://api.fish.audio/v1/tts', {
                 text: text,

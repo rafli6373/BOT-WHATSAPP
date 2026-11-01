@@ -40,15 +40,22 @@ async function loadSecretsFromVault() {
                         console.log(chalk.cyan(`[VAULT] BYPASS_TOOLS_API_KEY: ${process.env.BYPASS_TOOLS_API_KEY?.trim() ? 'terbaca' : 'tidak ditemukan'}.`));
                     } catch (e) { console.error(chalk.red("[VAULT] ❌ Parse error:", e.message)); }
                 } else if (res.statusCode === 401) {
-                    console.error(chalk.red("[VAULT] ❌ VAULT_TOKEN salah!"));
+                    console.error(chalk.red("[VAULT] ❌ VAULT_TOKEN salah! Melanjutkan dengan .env..."));
                 } else {
-                    console.error(chalk.red(`[VAULT] ❌ Error ${res.statusCode}`));
+                    console.log(chalk.yellow(`[VAULT] ℹ️ Railway Vault offline/status ${res.statusCode}. Melanjutkan dengan konfigurasi .env...`));
                 }
                 resolve();
             });
         });
-        req.on("error", (e) => { console.error(chalk.red("[VAULT] ❌", e.message)); resolve(); });
-        req.setTimeout(10000, () => { req.destroy(); console.error(chalk.red("[VAULT] ❌ Timeout")); resolve(); });
+        req.on("error", (e) => {
+            console.log(chalk.yellow(`[VAULT] ℹ️ Railway Vault tidak dapat dijangkau (${e.message}). Melanjutkan dengan konfigurasi .env...`));
+            resolve();
+        });
+        req.setTimeout(5000, () => {
+            req.destroy();
+            console.log(chalk.yellow("[VAULT] ℹ️ Railway Vault timeout (5s). Melanjutkan dengan konfigurasi .env..."));
+            resolve();
+        });
     });
 }
 global._loadSecretsFromVault = loadSecretsFromVault;

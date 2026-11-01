@@ -19,20 +19,34 @@ function getYouApiKeys() {
 
   if (typeof envVal === 'string') {
     const trimmed = envVal.trim();
-    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      if (trimmed.includes('\\"')) {
+        try {
+          parsed = JSON.parse(trimmed.replace(/\\"/g, '"'));
+        } catch {}
+      }
+    }
+
+    if (Array.isArray(parsed)) {
+      const list = parsed.map(k => String(k).trim()).filter(Boolean);
+      if (list.length > 0) return list;
+    } else if (typeof parsed === 'string') {
       try {
-        const parsed = JSON.parse(trimmed);
-        if (Array.isArray(parsed)) {
-          const list = parsed.map(k => String(k).trim()).filter(Boolean);
+        const inner = JSON.parse(parsed);
+        if (Array.isArray(inner)) {
+          const list = inner.map(k => String(k).trim()).filter(Boolean);
           if (list.length > 0) return list;
         }
-      } catch (_) {}
+      } catch {}
     }
 
     const cleaned = trimmed
       .replace(/^[\[\s]+|[\]\s]+$/g, '')
-      .split(',')
-      .map(k => k.replace(/^["'\s]+|["'\s]+$/g, '').trim())
+      .split(/[\r\n,]+/)
+      .map(k => k.replace(/^[\\"'`\s]+|[\\"'`\s]+$/g, '').trim())
       .filter(Boolean);
 
     if (cleaned.length > 0) return cleaned;
@@ -116,7 +130,7 @@ async function youResearch(query, options = {}) {
   }
 
   if (keys.length === 0) {
-    throw new Error('API Key You.com belum dikonfigurasi. Silakan tambahkan variabel YOU_API_KEY di Railway Vault.');
+    throw new Error('API Key You.com belum dikonfigurasi. Silakan tambahkan variabel YOU_API_KEY di .env atau Vault.');
   }
 
   const randomizedKeys = shuffleArray(keys);

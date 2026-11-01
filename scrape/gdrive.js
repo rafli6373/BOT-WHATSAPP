@@ -32,7 +32,7 @@ async function getAccessToken() {
     const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
 
     if (!clientId || !clientSecret || !refreshToken) {
-        throw new Error('[GDrive] GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN belum diset di Railway.');
+        throw new Error('[GDrive] GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN belum diset di .env atau Vault.');
     }
 
     console.log('[GDrive] Requesting token with client_id:', clientId.slice(0, 20) + '...');
