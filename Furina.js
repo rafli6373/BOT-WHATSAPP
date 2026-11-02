@@ -2101,47 +2101,95 @@ async function requestFurinaAI(text) {
     return answer;
 }
 
+async function requestMetaAI(input) {
+    const apiKey = process.env['META_API-KEY']?.trim();
+    if (!apiKey) throw new Error('META_API-KEY belum dikonfigurasi.');
+
+    const response = await axios.post('https://api.meta.ai/v1/responses', {
+        model: 'muse-spark-1.3',
+        input,
+        stream: true,
+        temperature: 1,
+        max_output_tokens: 32000,
+        top_p: 1,
+        reasoning: { effort: 'medium' }
+    }, {
+        headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream'
+        },
+        responseType: 'stream'
+    });
+
+    let answer = '';
+    let pending = '';
+    const consumeEvent = (line) => {
+        if (!line.startsWith('data:')) return;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') return;
+
+        let event;
+        try {
+            event = JSON.parse(data);
+        } catch (error) {
+            throw new Error(`Respons stream Meta AI tidak valid: ${error.message}`);
+        }
+
+        if (event.type === 'error' || event.error) {
+            throw new Error(event.error?.message || event.message || 'Meta AI mengembalikan error.');
+        }
+        if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
+            answer += event.delta;
+        } else if (event.type === 'response.output_text.done' && !answer && typeof event.text === 'string') {
+            answer = event.text;
+        } else if (event.type === 'response.output_item.done' && !answer) {
+            answer = (event.item?.content || [])
+                .filter(item => item.type === 'output_text' && typeof item.text === 'string')
+                .map(item => item.text)
+                .join('');
+        } else if (event.type === 'response.completed' && !answer) {
+            const completedResponse = event.response;
+            answer = completedResponse?.output_text || (Array.isArray(completedResponse?.output)
+                ? completedResponse.output.flatMap(item => item.content || [])
+                    .filter(item => item.type === 'output_text' && typeof item.text === 'string')
+                    .map(item => item.text)
+                    .join('')
+                : '');
+        }
+    };
+
+    for await (const chunk of response.data) {
+        pending += chunk.toString();
+        const lines = pending.split(/\r?\n/);
+        pending = lines.pop() || '';
+        for (const line of lines) consumeEvent(line);
+    }
+    if (pending) consumeEvent(pending);
+
+    const result = answer.trim();
+    if (!result) throw new Error('Meta AI tidak mengembalikan jawaban teks.');
+    return result;
+}
+
 async function FurinaAI(pushname, text) {
     const answer = await requestFurinaAI(text);
     await reply(answer);
     return answer;
 }
 async function FurinaAutoAI(pushname, text) {
-    const configuredGroqKeys = Array.isArray(global.groqApiKey)
-        ? global.groqApiKey
-        : [global.groqApiKey];
-    const availableGroqKeys = [...new Set(configuredGroqKeys
-        .filter(key => typeof key === 'string' && key.trim() && key.trim() !== '-')
-        .map(key => key.trim()))];
-    const apiKey = availableGroqKeys.length
-        ? availableGroqKeys[Math.floor(Math.random() * availableGroqKeys.length)]
-        : process.env.GROQ_API_KEY?.trim();
-
-    if (!apiKey) {
-        return replyFurina('❌ API key Groq belum dikonfigurasi.');
-    }
-
     try {
-        const Groq = require('groq-sdk');
-        const groq = new Groq({ apiKey });
-        const completion = await groq.chat.completions.create({
-            model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
-            messages: [
-                {
-                    role: 'system',
-                    content: 'Nama kamu Furina | MD. Kamu asisten AI WhatsApp yang membantu. Awali jawaban dengan ≈ Furina, lalu tulis isi jawaban dengan format *jawabannya*. Gunakan bahasa yang sesuai dengan pesan pengguna.'
-                },
-                { role: 'user', content: String(text || '').trim() }
-            ],
-            max_completion_tokens: 1024,
-            temperature: 0.7
-        });
-        const answer = completion.choices?.[0]?.message?.content?.trim();
-        if (!answer) throw new Error('Groq tidak mengembalikan jawaban.');
+        const answer = await requestMetaAI([
+            {
+                role: 'system',
+                content: 'Nama kamu Furina | MD. Kamu asisten AI WhatsApp yang membantu. Awali jawaban dengan ≈ Furina, lalu tulis isi jawaban dengan format *jawabannya*. Gunakan bahasa yang sesuai dengan pesan pengguna.'
+            },
+            { role: 'user', content: String(text || '').trim() }
+        ]);
         await reply(answer);
     } catch (error) {
-        console.error('Error AutoAIGC Groq:', error);
-        await replyFurina('❌ Auto AI gagal menjawab. Periksa log terminal dan konfigurasi atau limit Groq.');
+        console.error('Error AutoAIGC Meta AI:', error);
+        await replyFurina(`❌ Auto AI gagal menjawab: ${error.message}`);
     }
 }
 
@@ -24049,10 +24097,10 @@ case 'gpt': {
         return replyFurina(`Duh, mau nanya apa sih? 🙄\nMasukin pertanyaannya yang jelas dong!\n\nContoh: *${prefix + command} Siapa presiden Indonesia?*`);
     }
 
-    if (!global.groqSessions) global.groqSessions = {};
+    if (!global.metaAISessions) global.metaAISessions = {};
 
     if (text.toLowerCase() === 'reset') {
-        delete global.groqSessions[m.sender];
+        delete global.metaAISessions[m.sender];
         if (global.gptanonSessions) delete global.gptanonSessions[m.sender];
         return replyFurina(`🔄 Sesi obrolan berhasil di-reset! AI sudah melupakan percakapan kita sebelumnya.`);
     }
@@ -24062,40 +24110,18 @@ case 'gpt': {
         return replyFurina(`❌ Limit kamu tidak cukup buat nanya-nanya AI!\n\n💡 Butuh: ${biaya} Limit`);
     }
 
-    const configuredGroqKeys = Array.isArray(global.groqApiKey)
-        ? global.groqApiKey
-        : [global.groqApiKey];
-    const availableGroqKeys = [...new Set(configuredGroqKeys
-        .filter(key => typeof key === 'string' && key.trim() && key.trim() !== '-')
-        .map(key => key.trim()))];
-    const apiKey = availableGroqKeys.length
-        ? availableGroqKeys[Math.floor(Math.random() * availableGroqKeys.length)]
-        : process.env.GROQ_API_KEY?.trim();
-    if (!apiKey) {
-        return replyFurina('❌ API key Groq belum dikonfigurasi. Tambahkan GROQ_API_KEY atau isi global.groqApiKey di settings.js.');
-    }
-
     await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } });
 
     try {
         const start = Date.now();
-        const Groq = require('groq-sdk');
-        const groq = new Groq({ apiKey });
-        const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
-        const userSession = global.groqSessions[m.sender] || (global.groqSessions[m.sender] = { messages: [] });
-        const messages = [
+        const model = 'muse-spark-1.3';
+        const userSession = global.metaAISessions[m.sender] || (global.metaAISessions[m.sender] = { messages: [] });
+        const input = [
             { role: 'system', content: 'Kamu adalah asisten AI yang membantu, jelas, dan menjawab dalam bahasa yang digunakan pengguna.' },
             ...userSession.messages,
             { role: 'user', content: text }
         ];
-        const completion = await groq.chat.completions.create({
-            messages,
-            model,
-            max_completion_tokens: 1024,
-            temperature: 0.7
-        });
-        const answer = completion.choices?.[0]?.message?.content?.trim();
-        if (!answer) throw new Error('Groq tidak mengembalikan jawaban.');
+        const answer = await requestMetaAI(input);
 
         userSession.messages.push(
             { role: 'user', content: text },
@@ -24122,9 +24148,9 @@ case 'gpt': {
         }
 
     } catch (error) {
-        console.error("Error GPTAnon AI:", error);
+        console.error("Error Meta AI:", error);
         await Furina.sendMessage(m.chat, { react: { text: '💢', key: m.key } });
-        replyFurina(`Duh, API AI-nya lagi ngambek nih! Mungkin ter-bypass atau error 😤\n\n*Log:* ${error.message}`);
+        replyFurina(`Duh, API Meta AI-nya lagi error 😤\n\n*Log:* ${error.message}`);
     }
 }
 break;
