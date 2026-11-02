@@ -2177,15 +2177,57 @@ async function FurinaAI(pushname, text) {
     await reply(answer);
     return answer;
 }
+
+const autoAiGcSessionFile = path.join(process.cwd(), 'database', 'autoaigc-sessions.json');
+
+function getAutoAiGcSessions() {
+    if (!global.autoAiGcSessions) {
+        if (!fs.existsSync(autoAiGcSessionFile)) {
+            global.autoAiGcSessions = {};
+        } else {
+            const sessions = JSON.parse(fs.readFileSync(autoAiGcSessionFile, 'utf8'));
+            if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions)) {
+                throw new Error('Format database sesi AutoAIGC tidak valid.');
+            }
+            global.autoAiGcSessions = sessions;
+        }
+    }
+    return global.autoAiGcSessions;
+}
+
+function persistAutoAiGcSessions() {
+    fs.writeFileSync(autoAiGcSessionFile, JSON.stringify(getAutoAiGcSessions(), null, 2));
+}
+
+function getAutoAiGcSession() {
+    const sessions = getAutoAiGcSessions();
+    if (!sessions[m.chat]) sessions[m.chat] = { messages: [] };
+    return sessions[m.chat];
+}
+
+function saveAutoAiGcTurn(session, userText, answer) {
+    session.messages.push(
+        { role: 'user', content: userText },
+        { role: 'assistant', content: answer }
+    );
+    persistAutoAiGcSessions();
+}
+
+function clearAutoAiGcSession(chatId) {
+    const sessions = getAutoAiGcSessions();
+    delete sessions[chatId];
+    persistAutoAiGcSessions();
+}
+
 async function FurinaAutoAI(pushname, text) {
     try {
-        const answer = await requestMetaAI([
-            {
-                role: 'system',
-                content: 'Nama kamu Furina | MD. Kamu asisten AI WhatsApp yang membantu. Awali jawaban dengan ≈ Furina, lalu tulis isi jawaban dengan format *jawabannya*. Gunakan bahasa yang sesuai dengan pesan pengguna.'
-            },
-            { role: 'user', content: String(text || '').trim() }
-        ]);
+        const userText = String(text || '').trim();
+        const session = getAutoAiGcSession();
+        const answer = await requestMetaAI([{
+            role: 'system',
+            content: 'Nama kamu Furina | MD. Kamu asisten AI WhatsApp yang membantu. Awali jawaban dengan ≈ Furina, lalu tulis isi jawaban dengan format *jawabannya*. Gunakan bahasa yang sesuai dengan pesan pengguna.'
+        }, ...session.messages, { role: 'user', content: userText }]);
+        saveAutoAiGcTurn(session, userText, answer);
         await reply(answer);
     } catch (error) {
         console.error('Error AutoAIGC Meta AI:', error);
@@ -2228,27 +2270,27 @@ async function FurinaAutoVisionAI(sourceMsg, question = '') {
             .toBuffer();
         const Groq = require('groq-sdk');
         const groq = new Groq({ apiKey });
+        const session = getAutoAiGcSession();
+        const userText = String(question || '').trim() || 'Jelaskan isi gambar ini.';
         const completion = await groq.chat.completions.create({
             model: process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b',
-            messages: [
-                {
-                    role: 'system',
-                    content: 'Kamu adalah Furina | MD, asisten AI WhatsApp. Jawab pertanyaan pengguna berdasarkan gambar. Jika pengguna tidak memberi pertanyaan, jelaskan isi gambar dengan jelas dan ringkas. Gunakan bahasa Indonesia dan jangan mengarang detail yang tidak terlihat.'
-                },
-                {
-                    role: 'user',
-                    content: [
-                        { type: 'text', text: String(question || '').trim() || 'Jelaskan isi gambar ini.' },
-                        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBuffer.toString('base64')}` } }
-                    ]
-                }
-            ],
+            messages: [{
+                role: 'system',
+                content: 'Kamu adalah Furina | MD, asisten AI WhatsApp. Jawab pertanyaan pengguna berdasarkan gambar. Jika pengguna tidak memberi pertanyaan, jelaskan isi gambar dengan jelas dan ringkas. Gunakan bahasa Indonesia dan jangan mengarang detail yang tidak terlihat.'
+            }, ...session.messages, {
+                role: 'user',
+                content: [
+                    { type: 'text', text: userText },
+                    { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBuffer.toString('base64')}` } }
+                ]
+            }],
             max_tokens: 1024,
             temperature: 0.7
         });
 
         const answer = completion.choices?.[0]?.message?.content?.trim();
         if (!answer) throw new Error('Model vision Groq tidak mengembalikan jawaban.');
+        saveAutoAiGcTurn(session, userText, answer);
         await reply(answer);
         return true;
     } catch (error) {
@@ -3396,7 +3438,7 @@ if (m.isGroup && isAutosimi && !m.key.fromMe && !isCmd) {
     await SimiAI(budy, pushname, m.mentionedJid)
     return
 }
-if (m.isGroup && isAutoAiGc && !isAutosimi && !m.key.fromMe) {
+if (m.isGroup && isAutoAiGc && !isAutosimi && !m.key.fromMe && !isCmd) {
     const FurinaChaty = `${budy}`.trim();
     const quotedAutoMime = (m.quoted?.msg || m.quoted)?.mimetype || '';
     const isAutoImageMessage = Boolean(
@@ -48385,6 +48427,7 @@ fs.writeFileSync('./database/openaigc.json', JSON.stringify(openaigc, null, 2))
 reply('Successfully Activate Auto AI')
 } else if (args[0] === "off") {
 addCountCmd('#autoaigrup', m.sender, _cmd)
+clearAutoAiGcSession(m.chat)
 if (!isAutoAiGc) return reply(`Udah nonaktif`)
 let anu = openaigc.indexOf(m.chat)
 openaigc.splice(anu, 1)
