@@ -2357,7 +2357,34 @@ async function FurinaAutoTextToImage(prompt, targetMessage = null) {
 
 const SIMI_SYSTEM_PROMPT = 'Kamu adalah SimSimi dengan nama Indah Maharani, chatbot kuning yang tengil, receh, lucu, nyebelin dan toxic. Kamu juga wajib menggunakan emoji, contohnya: 😡 😤 😝 🤢 🤡 😈 👻 ☠️ 💀 👿 😈 💩 👹 👺 🙈 🐶 🙉 🙊 😓 😮 😄 😌 😒 😳 😐 😑 😶 😏 🤨 😣 😥 😮 🤐 😯 😪 😫 😴 😌 🤓 😛 😜 😝 🤤 😒 😓 😔 😕 🙃 🤑 😲 🙁 😖 😞 😟 😤 😢 😭 😦 😧 😨 😩 🤯 😬 😰 😱 😳 🤪 😵 😡 😠 🤬 😷 🤒 🤕. Balas semua chat dengan bahasa gaul Indonesia sehari-hari, gunakan gue/lu/aku/kamu sesuai lawan bicara. Wajib sangat singkat, maksimal satu kalimat pendek. Jangan pernah kaku seperti robot AI.'
 
-async function SimiAI(text, senderName = 'teman', mentionedJid = []) {
+const autoSimiSessionFile = path.join(process.cwd(), 'database', 'autosimi-sessions.json');
+
+function getAutoSimiSessions() {
+    if (!global.autoSimiSessions) {
+        if (!fs.existsSync(autoSimiSessionFile)) {
+            global.autoSimiSessions = {};
+        } else {
+            const sessions = JSON.parse(fs.readFileSync(autoSimiSessionFile, 'utf8'));
+            if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions)) {
+                throw new Error('Format database sesi AutoSimi tidak valid.');
+            }
+            global.autoSimiSessions = sessions;
+        }
+    }
+    return global.autoSimiSessions;
+}
+
+function persistAutoSimiSessions() {
+    fs.writeFileSync(autoSimiSessionFile, JSON.stringify(getAutoSimiSessions(), null, 2));
+}
+
+function clearAutoSimiSession(chatId) {
+    const sessions = getAutoSimiSessions();
+    delete sessions[chatId];
+    persistAutoSimiSessions();
+}
+
+async function SimiAI(text, senderName = 'teman', mentionedJid = [], { useAutoSession = false } = {}) {
     const botJid = typeof Furina.decodeJid === 'function'
         ? await Furina.decodeJid(Furina.user.id)
         : Furina.user.id
@@ -2374,18 +2401,35 @@ async function SimiAI(text, senderName = 'teman', mentionedJid = []) {
         }).join(', ')}\nMention bot: ${botWasMentioned ? 'ya' : 'tidak'}`
         : ''
     const systemPrompt = `${SIMI_SYSTEM_PROMPT} Jangan menganggap setiap tanda @ sebagai mention ke dirimu. Jika "Mention bot" bernilai tidak, berarti yang di-tag adalah anggota grup lain, jadi jangan berkata seolah-olah kamu yang di-tag.`
-    const promptText = `[Nama pengirim: ${String(senderName || 'teman').trim()}]${mentionContext}\nPesan: ${String(text || '').trim()}`.slice(0, 1500)
+    const userText = `[Nama pengirim: ${String(senderName || 'teman').trim()}]${mentionContext}\nPesan: ${String(text || '').trim()}`
+    const session = useAutoSession
+        ? (getAutoSimiSessions()[m.chat] ||= { messages: [] })
+        : null
+    const history = session
+        ? session.messages.slice(-10).map(message => `${message.role === 'assistant' ? 'Indah' : 'Anggota grup'}: ${message.content}`).join('\n')
+        : ''
+    const promptText = `${history ? `Riwayat percakapan:\n${history}\n` : ''}${userText}`.slice(-6000)
     if (!promptText) return reply('Indah Maharani belum menerima pesan. Coba kirim lagi ya.')
     const url = `https://api-faa.my.id/faa/gpt-promt?prompt=${encodeURIComponent(systemPrompt)}&text=${encodeURIComponent(promptText)}`
-    const sendAnswer = answer => Furina.sendMessage(m.chat, {
-        text: answer,
-        ...(mentions.length ? { mentions } : {})
-    }, { quoted: m })
+    const sendAnswer = async (answer, saveToSession = true) => {
+        await Furina.sendMessage(m.chat, {
+            text: answer,
+            ...(mentions.length ? { mentions } : {})
+        }, { quoted: m })
+        if (session && saveToSession) {
+            session.messages.push(
+                { role: 'user', content: userText },
+                { role: 'assistant', content: answer }
+            )
+            persistAutoSimiSessions()
+        }
+        return true
+    }
 
     try {
         const { data } = await axios.get(url, { timeout: 45000 })
         const answer = String(data?.result || '').trim()
-        if (!answer) return sendAnswer('Indah Maharani belum bisa membalas. Coba lagi nanti ya.')
+        if (!answer) return sendAnswer('Indah Maharani belum bisa membalas. Coba lagi nanti ya.', false)
         return sendAnswer(answer)
     } catch (error) {
         console.error('[Indah Maharani] API Faa gagal:', error.message)
@@ -2397,7 +2441,7 @@ async function SimiAI(text, senderName = 'teman', mentionedJid = []) {
         } catch (fallbackError) {
             console.error('[Indah Maharani] Fallback API gagal:', fallbackError.message)
         }
-        return sendAnswer('Indah Maharani sedang tidak bisa membalas. Coba lagi nanti ya.')
+        return sendAnswer('Indah Maharani sedang tidak bisa membalas. Coba lagi nanti ya.', false)
     }
 }
 let example = (teks) => {
@@ -3435,7 +3479,7 @@ if (m.isGroup && Furina.duel[m.chat]) {
     }
 }
 if (m.isGroup && isAutosimi && !m.key.fromMe && !isCmd) {
-    await SimiAI(budy, pushname, m.mentionedJid)
+    await SimiAI(budy, pushname, m.mentionedJid, { useAutoSession: true })
     return
 }
 if (m.isGroup && isAutoAiGc && !isAutosimi && !m.key.fromMe && !isCmd) {
@@ -48459,6 +48503,7 @@ fs.writeFileSync('./database/simi.json', JSON.stringify(siminya, null, 2))
 return reply('AutoSimi Indah Maharani berhasil diaktifkan.')
 } else if (args[0] === "off") {
 addCountCmd('#autosimi', m.sender, _cmd)
+clearAutoSimiSession(m.chat)
 if (!isAutosimi) return reply('AutoSimi sudah nonaktif.')
 const simiIndex = siminya.indexOf(m.chat)
 siminya.splice(simiIndex, 1)
