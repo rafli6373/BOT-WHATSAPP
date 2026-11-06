@@ -48345,6 +48345,36 @@ case 'simi': {
     await SimiAI(text, pushname, m.mentionedJid)
 }
 break
+case 'chathpt':
+case 'hpt': {
+    if (!text) return replyFurina(`*• Contoh:* ${prefix + command} Apa itu Himpunan Putusan Tarjih Muhammadiyah?`);
+
+    await Furina.sendMessage(m.chat, { react: { text: '⏱️', key: m.key } });
+
+    try {
+        const { askChatHPT, splitAnswerForWhatsApp } = require('./lib/chathpt');
+        const result = await askChatHPT(m.sender, text);
+        const { answer, supportingInfo } = splitAnswerForWhatsApp(result.answer);
+        const answerText = `📖 *JAWABAN*\n\n${answer || result.answer}`;
+        const sourceText = result.sources.length
+            ? result.sources.map(source => `${source.number}. ${source.title}\n${source.url}`).join('\n\n')
+            : 'Tidak ada sumber rujukan yang dikirim oleh layanan.';
+
+        await Furina.sendMessage(m.chat, { text: answerText }, { quoted: m });
+
+        const secondPart = [
+            supportingInfo || '*KESIMPULAN*\nLayanan tidak memisahkan kesimpulan dari jawaban.',
+            `📚 *SUMBER*\n\n${sourceText}`
+        ].join('\n\n');
+        await Furina.sendMessage(m.chat, { text: secondPart });
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
+    } catch (error) {
+        console.error('[HPT] Gagal memproses pertanyaan:', error);
+        await Furina.sendMessage(m.chat, { react: { text: '💢', key: m.key } });
+        await replyFurina(`❌ Gagal mengambil jawaban HPT: ${error.message}`);
+    }
+}
+break
 case 'openai':
 case 'chatgpt':
 case 'open-ai': {
