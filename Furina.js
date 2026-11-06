@@ -31101,6 +31101,7 @@ case 'menu': {
         title: "🛠️ TOOLS & AI",
         rows: [
             { title: "🤖 AI MENU", description: "Fitur kecerdasan buatan", id: `${prefix}aimenu` },
+            { title: "📚 CHAT HPT", description: "Tanya jawab HPT Muhammadiyah dengan sumber", id: `${prefix}chathpt` },
             { title: "🧠 HUNYUAN HY4", description: "Tanya AI Hy4 dengan pencarian web", id: `${prefix}hy4` },
             { title: "📝 STICKER MENU", description: "Kumpulan fitur pembuat sticker", id: `${prefix}stickermenu` },
             { title: "🔍 STALKER MENU", description: "Fitur stalking media sosial", id: `${prefix}stalkermenu` },
@@ -31545,6 +31546,7 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}text2anime
 │⦿ 〔 _${prefix}faceswap
 │⦿ 〔 _${prefix}openai
+│⦿ 〔 _${prefix}chathpt
 │⦿ 〔 _${prefix}simi
 │⦿ 〔 _${prefix}Furina2
 │⦿ 〔 _${prefix}ai
