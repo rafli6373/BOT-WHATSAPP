@@ -37622,18 +37622,25 @@ break
 case 'ig':
 case 'igdl':
 case 'instagram': {
-    
-   
     const path = require('path')
     const { exec } = require('child_process')
     const ffmpegPath = require('ffmpeg-static') || 'ffmpeg'
+    const quotedInstagramText = m.quoted && (
+        m.quoted.text ||
+        m.quoted.caption ||
+        m.quoted.body ||
+        ''
+    )
+    const instagramUrl = (text || quotedInstagramText).match(
+        /https?:\/\/(?:www\.)?(?:instagram\.com|instagr\.am)\/[^\s]+/i
+    )?.[0]?.replace(/[),.!?]+$/, '')
 
     let biaya = 2
     if (global.db.users[m.sender].limit < biaya) {
         return replyFurina(`Duh, miskin banget sih! Limit kamu nggak cukup buat ini. 😒\n\n💡 Butuh ${biaya} limit, sana cari dulu!`)
     }
 
-    if (!text) {
+    if (!instagramUrl) {
         await Furina.sendMessage(m.chat, { react: { text: '🙄', key: m.key } })
         return replyFurina(`Haaah?! Link-nya mana? Jangan bikin aku bingung deh! 😤\n\n📌 Contoh: ${prefix + command} https://www.instagram.com/p/...`)
     }
@@ -37644,7 +37651,7 @@ case 'instagram': {
 
     try {
         const { instagram } = require('./scrape/instagramdl')
-        const data = await instagram.download(text)
+        const data = await instagram.download(instagramUrl)
 
         if (!data || !data.status || !data.result) {
             throw new Error(data?.error || 'Media tidak ditemukan')
@@ -37748,7 +37755,7 @@ case 'instagram': {
                         mentions: [m.sender],
                         buttons: i === 0 ? [
                             {
-                                buttonId: `${prefix}igmp3 ${text}`,
+                                buttonId: `${prefix}igmp3 ${instagramUrl}`,
                                 buttonText: { displayText: '🎵 ambil audio' },
                                 type: 1
                             }
