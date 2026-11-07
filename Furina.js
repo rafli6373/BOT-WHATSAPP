@@ -30862,20 +30862,7 @@ case 'stickmeme': {
 break
 case 'stopjadibot': {
     try {
-        let jadibotIndex = global.conns.findIndex(Furina => Furina.decodeJid(Furina.user.id) === m.sender);
-        if (jadibotIndex === -1) {
-            return Furina.sendMessage(m.chat, { text: 'Kamu belum menjalankan jadibot atau sudah dihentikan.' }, { quoted: m });
-        }
-
-        let jadibotInstance = global.conns[jadibotIndex];
-        jadibotInstance.logout();
-        const rimraf = require('rimraf');
-        const path = require('path');
-        rimraf.sync(path.join(__dirname, `./database/rentbot/${Furina.decodeJid(jadibotInstance.user.id)}`));
-        
-        global.conns.splice(jadibotIndex, 1);
-
-        Furina.sendMessage(m.chat, { text: 'Jadibot berhasil dihentikan dan sesi dihapus.' }, { quoted: m });
+        await stopjadibot(Furina, m, m.chat);
     } catch (err) {
         Furina.sendMessage(m.chat, { text: 'Gagal menghentikan jadibot: ' + err.message }, { quoted: m });
     }
@@ -30883,7 +30870,12 @@ case 'stopjadibot': {
 break;
 case 'jadibot': {
   if (!isPrem) return replyprem(mess.premium)
-  jadibot(Furina, m, m.chat);
+  try {
+    await jadibot(Furina, m, m.chat);
+  } catch (err) {
+    console.error('[JADIBOT]', err);
+    return replyFurina('Gagal memulai jadibot. Silakan coba lagi.');
+  }
 }
 break
 case 'listjadibot': 
