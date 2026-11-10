@@ -57059,6 +57059,7 @@ case 'stickertovid': {
 
         const isVideo = ['togif', 'tomp4', 'tovideo', 'tovidio', 'tovid', 'stickertovid'].includes(command);
         const tmpIn = path.join(tmpdir(), Crypto.randomBytes(6).toString('hex') + '.webp');
+        const tmpGif = path.join(tmpdir(), Crypto.randomBytes(6).toString('hex') + '.gif');
         const tmpOut = path.join(tmpdir(), Crypto.randomBytes(6).toString('hex') + (isVideo ? '.mp4' : '.jpg'));
 
         fs.writeFileSync(tmpIn, media);
@@ -57066,10 +57067,20 @@ case 'stickertovid': {
         let buffer;
 
         if (isVideo) {
+            await sharp(media, { animated: true })
+                .resize({
+                    width: 512,
+                    height: 512,
+                    fit: 'contain',
+                    background: { r: 0, g: 0, b: 0, alpha: 0 }
+                })
+                .gif()
+                .toFile(tmpGif);
+
             await new Promise((resolve, reject) => {
                 let ffmpegError = '';
                 const commandBuilder = ff()
-                    .input(tmpIn)
+                    .input(tmpGif)
                     .on('stderr', line => {
                         ffmpegError = line;
                     })
@@ -57117,6 +57128,7 @@ case 'stickertovid': {
         }
 
         try { fs.unlinkSync(tmpIn); } catch {}
+        try { fs.unlinkSync(tmpGif); } catch {}
         try { fs.unlinkSync(tmpOut); } catch {}
 
         if (isVideo) {
@@ -57138,7 +57150,7 @@ case 'stickertovid': {
     } catch (err) {
         console.error(`[${command}]`, err);
         try {
-            const files = fs.readdirSync(tmpdir()).filter(f => f.endsWith('.webp') || f.endsWith('.mp4') || f.endsWith('.jpg'));
+            const files = fs.readdirSync(tmpdir()).filter(f => f.endsWith('.webp') || f.endsWith('.gif') || f.endsWith('.mp4') || f.endsWith('.jpg'));
             files.forEach(f => fs.unlinkSync(path.join(tmpdir(), f)));
         } catch (e) {}
 
