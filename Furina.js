@@ -15749,7 +15749,7 @@ case 'fakenotif': {
   let namaPengirim = argsInput[0].trim();
   let isiPesan = argsInput[1].trim();
   let limitUser = global.db.users[m.sender].limit;
-  let biaya = 2; 
+  let biaya = 2;
 
   if (limitUser < biaya) {
     return replyFurina(`Ih, nggak modal banget sih! 😒\nLimit kamu nggak cukup buat bikin notif palsu!\n\n💳 Butuh: ${biaya}\n📊 Sisa limit kamu: ${limitUser}\n\nSana Buy limit dulu baru balik lagi!`);
@@ -41502,10 +41502,9 @@ case 'hapusbg': {
         return replytolak(`📸 Kirim atau reply gambar dengan perintah *${prefix + command}*`)
     }
     await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } })
+    let imgPath
     try {
-       
-        global.db.users[m.sender].limit -= biaya
-        const imgPath = await Furina.downloadAndSaveMediaMessage(q)
+        imgPath = await Furina.downloadAndSaveMediaMessage(q, `removebg_${m.sender}_${Date.now()}`)
         const hasil = await RemoveBG(imgPath)
         await Furina.sendMessage(
             m.chat,
@@ -41517,12 +41516,16 @@ case 'hapusbg': {
             },
             { quoted: m }
         )
-        fs.unlinkSync(imgPath)
+        global.db.users[m.sender].limit -= biaya
         await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
     } catch (err) {
         console.error(err)
         await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
         replyFurina("❌ Gagal menghapus background.")
+    } finally {
+        if (imgPath && fs.existsSync(imgPath)) {
+            fs.unlinkSync(imgPath)
+        }
     }
 }
 break
@@ -56713,17 +56716,6 @@ break
             }
             break
 			
-            case 'togif': {
-if (!quoted) return replyFurina('Reply video')
-if (!/webp/.test(mime)) return replyFurina(`reply sticker with caption *${prefix + command}*`)
-reply(mess.wait)
-		let { webp2mp4File } = require('./lib/uploader')
-let media = await Furina.downloadAndSaveMediaMessage(quoted)
-let webpToMp4 = await webp2mp4File(media)
-await Furina.sendMessage(m.chat, { video: { url: webpToMp4.result, caption: 'Convert Webp To Video' }, gifPlayback: true }, { quoted: m })
-await fs.unlinkSync(media)
-            }
-            break
             case 'toqr':{
   if (!q) return replyFurina(' Please include link or text!')
    const QrCode = require('qrcode-reader')
@@ -57004,6 +56996,7 @@ break
 case 'toimg':
 case 'tojpg':
 case 'stickertoimg':
+case 'togif':
 case 'tomp4':
 case 'tovideo':
 case 'tovidio':
@@ -57012,7 +57005,7 @@ case 'stickertovid': {
     const user = db.users[m.sender];
     if (!user) return replyFurina('❌ User tidak terdaftar!');
 
-    let biaya = 2;
+    let biaya = command === 'togif' ? 0 : 2;
     if (user.limit < biaya) {
         return replyFurina(`❌ Limit kamu tidak cukup!\n\n💡 Dibutuhkan: ${biaya}`);
     }
@@ -57064,7 +57057,7 @@ case 'stickertovid': {
             return replyFurina('❌ Gagal mengunduh sticker! Pastikan sticker sudah terdownload dengan benar.');
         }
 
-        const isVideo = ['tomp4', 'tovideo', 'tovidio', 'tovid', 'stickertovid'].includes(command);
+        const isVideo = ['togif', 'tomp4', 'tovideo', 'tovidio', 'tovid', 'stickertovid'].includes(command);
         const tmpIn = path.join(tmpdir(), Crypto.randomBytes(6).toString('hex') + '.webp');
         const tmpOut = path.join(tmpdir(), Crypto.randomBytes(6).toString('hex') + (isVideo ? '.mp4' : '.jpg'));
 
