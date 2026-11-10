@@ -57067,18 +57067,27 @@ case 'stickertovid': {
 
         if (isVideo) {
             await new Promise((resolve, reject) => {
-                const commandBuilder = ff(tmpIn)
-                    .on('error', reject)
+                let ffmpegError = '';
+                const commandBuilder = ff()
+                    .input(tmpIn)
+                    .on('stderr', line => {
+                        ffmpegError = line;
+                    })
+                    .on('error', err => {
+                        reject(new Error(`${err.message}${ffmpegError ? ` (${ffmpegError})` : ''}`));
+                    })
                     .on('end', () => resolve(true));
 
                 commandBuilder
                     .addOutputOptions([
-                        '-vf', 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:-1:-1:color=black@0,fps=15',
+                        '-vf', 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:-1:-1:color=black,fps=15',
                         '-c:v', 'libx264',
                         '-pix_fmt', 'yuv420p',
                         '-movflags', '+faststart',
                         '-preset', 'fast',
-                        '-crf', '28'
+                        '-crf', '28',
+                        '-an',
+                        '-t', '10'
                     ])
                     .toFormat('mp4')
                     .save(tmpOut);
@@ -57134,7 +57143,7 @@ case 'stickertovid': {
         } catch (e) {}
 
         await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
-        return replyFurina('❌ Gagal: ' + (err.message || 'Terjadi kesalahan saat konversi!'));
+        return replyFurina('❌ Gagal mengubah sticker ke GIF: ' + (err.message || 'Terjadi kesalahan saat konversi!'));
     }
 }
 break;
