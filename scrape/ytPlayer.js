@@ -15,18 +15,18 @@ const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36'
 };
 
-const FFMPEG_BITRATE = '16k';
+const FFMPEG_BITRATE = '24k';
 const FFMPEG_SAMPLE_RATE = '24000';
 const FFMPEG_CHANNELS = '1';
-const FFMPEG_CODEC = 'libopus';
-const FFMPEG_FORMAT = 'ogg';
+const FFMPEG_CODEC = 'libmp3lame';
+const FFMPEG_FORMAT = 'mp3';
 
 const MAX_ORIGINAL_AUDIO_MB = 25;
 const MAX_ORIGINAL_AUDIO_SIZE = MAX_ORIGINAL_AUDIO_MB * 1024 * 1024;
 
 const MAX_COMPRESSED_AUDIO_MB = 6;
 const MAX_COMPRESSED_AUDIO_SIZE = MAX_COMPRESSED_AUDIO_MB * 1024 * 1024;
-const MAX_PLAYER_PAYLOAD_SIZE = 1800 * 1024;
+const MAX_PLAYER_PAYLOAD_SIZE = 4 * 1024 * 1024;
 
 const LRCLIB_API = 'https://lrclib.net/api';
 const LRCLIB_USER_AGENT = 'AnyaMD-Play2/1.0 (https://github.com/)';
@@ -568,7 +568,7 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
   </div>
 </div>
 
-<audio id="audio" preload="auto" src="${escapeAttr(audioSrc)}"></audio>
+<audio id="audio" preload="auto" src="${escapeAttr(audioSrc)}"><source src="${escapeAttr(audioSrc)}" type="audio/mpeg"></audio>
 
 <script>
 (function() {
@@ -763,18 +763,21 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
       if (audio.paused) {
         status.textContent = 'Memuat audio...';
         status.classList.remove('is-error');
-        if (audio.readyState === 0) audio.load();
         await audio.play();
         setPlaying();
+        status.textContent = 'alya chan assistant';
       } else {
         audio.pause();
         setPaused();
       }
     } catch (error) {
       setPaused();
-      showAudioError(error?.name === 'NotAllowedError'
-        ? 'Pemutaran diblokir. Ketuk Play lagi.'
-        : 'Audio gagal diputar. Coba perbarui WhatsApp.');
+      console.error('Play error:', error);
+      if (error?.name === 'NotAllowedError') {
+        showAudioError('Pemutaran diblokir. Ketuk Play lagi.');
+      } else {
+        showAudioError('Gagal memutar audio (' + (error?.name || 'Error') + ')');
+      }
     }
   });
 
@@ -1066,7 +1069,7 @@ async function playMusic(alya, m, text) {
   // Coba kirimkan Web Player interaktif
   try {
     const compressedBuffer = await compressAudio(originalBuffer);
-    const audioSrc = `data:audio/ogg;base64,${compressedBuffer.toString('base64')}`;
+    const audioSrc = `data:audio/mpeg;base64,${compressedBuffer.toString('base64')}`;
 
     if (Buffer.byteLength(audioSrc, 'utf8') > 8 * 1024 * 1024) {
       throw new Error('Audio Base64 masih terlalu besar, kurangi bitrate FFMPEG.');
