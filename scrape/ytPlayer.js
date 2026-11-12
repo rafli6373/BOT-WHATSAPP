@@ -15,18 +15,19 @@ const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36'
 };
 
-const FFMPEG_BITRATE = '24k';
+const FFMPEG_BITRATE = '16k';
 const FFMPEG_SAMPLE_RATE = '24000';
 const FFMPEG_CHANNELS = '1';
 const FFMPEG_CODEC = 'libmp3lame';
 const FFMPEG_FORMAT = 'mp3';
 
+const MAX_AUDIO_DURATION_SEC = 300;
 const MAX_ORIGINAL_AUDIO_MB = 25;
 const MAX_ORIGINAL_AUDIO_SIZE = MAX_ORIGINAL_AUDIO_MB * 1024 * 1024;
 
-const MAX_COMPRESSED_AUDIO_MB = 6;
+const MAX_COMPRESSED_AUDIO_MB = 3;
 const MAX_COMPRESSED_AUDIO_SIZE = MAX_COMPRESSED_AUDIO_MB * 1024 * 1024;
-const MAX_PLAYER_PAYLOAD_SIZE = 4 * 1024 * 1024;
+const MAX_PLAYER_PAYLOAD_SIZE = 920 * 1024;
 
 const LRCLIB_API = 'https://lrclib.net/api';
 const LRCLIB_USER_AGENT = 'AnyaMD-Play2/1.0 (https://github.com/)';
@@ -341,26 +342,35 @@ async function downloadAudioBuffer(url) {
  * FFMPEG COMPRESS
  * ========================================================= */
 
-async function compressAudio(inputBuffer) {
+async function compressAudio(inputBuffer, durationSec = 0) {
   if (!Buffer.isBuffer(inputBuffer) || !inputBuffer.length) {
     throw new Error('Input buffer kosong');
   }
 
+  const args = [
+    '-hide_banner',
+    '-loglevel', 'error',
+    '-i', 'pipe:0',
+    '-vn'
+  ];
+
+  if (durationSec && Number(durationSec) > MAX_AUDIO_DURATION_SEC) {
+    args.push('-t', String(MAX_AUDIO_DURATION_SEC));
+  }
+
+  args.push(
+    '-c:a', FFMPEG_CODEC,
+    '-b:a', FFMPEG_BITRATE,
+    '-ar', FFMPEG_SAMPLE_RATE,
+    '-ac', FFMPEG_CHANNELS,
+    '-f', FFMPEG_FORMAT,
+    'pipe:1'
+  );
+
   return new Promise((resolve, reject) => {
     let ffmpeg;
     try {
-      ffmpeg = spawn(ffmpegPath || 'ffmpeg', [
-        '-hide_banner',
-        '-loglevel', 'error',
-        '-i', 'pipe:0',
-        '-vn',
-        '-c:a', FFMPEG_CODEC,
-        '-b:a', FFMPEG_BITRATE,
-        '-ar', FFMPEG_SAMPLE_RATE,
-        '-ac', FFMPEG_CHANNELS,
-        '-f', FFMPEG_FORMAT,
-        'pipe:1'
-      ], {
+      ffmpeg = spawn(ffmpegPath || 'ffmpeg', args, {
         stdio: ['pipe', 'pipe', 'pipe']
       });
     } catch (error) {
@@ -416,6 +426,40 @@ async function compressAudio(inputBuffer) {
  * THUMBNAIL
  * ========================================================= */
 
+async function compressThumb(buffer) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) return Buffer.alloc(0);
+  return new Promise(resolve => {
+    try {
+      const ffmpeg = spawn(ffmpegPath || 'ffmpeg', [
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-i', 'pipe:0',
+        '-vf', 'scale=240:240:force_original_aspect_ratio=decrease',
+        '-q:v', '5',
+        '-f', 'image2',
+        'pipe:1'
+      ], {
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+
+      const chunks = [];
+      ffmpeg.stdout.on('data', chunk => chunks.push(chunk));
+      ffmpeg.on('close', code => {
+        if (code === 0 && chunks.length) {
+          resolve(Buffer.concat(chunks));
+        } else {
+          resolve(buffer);
+        }
+      });
+      ffmpeg.on('error', () => resolve(buffer));
+      ffmpeg.stdin.on('error', () => {});
+      ffmpeg.stdin.end(buffer);
+    } catch {
+      resolve(buffer);
+    }
+  });
+}
+
 async function getThumb(url) {
   try {
     if (!url) return Buffer.alloc(0);
@@ -430,7 +474,7 @@ async function getThumb(url) {
     if (!raw.length || raw.length > 5 * 1024 * 1024) {
       throw new Error('Ukuran thumbnail tidak valid');
     }
-    return raw;
+    return await compressThumb(raw);
   } catch (error) {
     console.error('[PLAY] Gagal mengambil thumbnail:', error);
     return Buffer.alloc(0);
@@ -441,11 +485,13 @@ async function getThumb(url) {
  * HTML MUSIC PLAYER
  * ========================================================= */
 
-function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics }) {
+function createMusicPlayer({ title, artist, duration, audioBase64, audioSrc, imageSrc, lyrics }) {
   const safeTitle = escapeHtml(title);
   const safeArtist = escapeHtml(artist);
   const safeDuration = escapeHtml(duration || '0:00');
   const safeImage = imageSrc || 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MDAiIGhlaWdodD0iNDAwIj48cmVjdCB3aWR0aD0iNDAwIiBoZWlnaHQ9IjQwMCIgZmlsbD0iIzFhMGQxMiIvPjx0ZXh0IHg9IjIwMCIgeT0iMjEwIiBmb250LXNpemU9IjM0IiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiIgZmlsbD0iI2ZmZiIgdGV4dC1hbmNob3I9Im1pZGRsZSI+TUFJTiBQQ0xAYVlFUlI8L3RleHQ+PC9zdmc+';
+
+  const rawAudioBase64 = audioBase64 || (audioSrc ? audioSrc.replace(/^data:audio\/[^;]+;base64,/, '') : '');
 
   const lyricsJson = Buffer.from(
     JSON.stringify(Array.isArray(lyrics) ? lyrics : []),
@@ -568,7 +614,7 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
   </div>
 </div>
 
-<audio id="audio" preload="auto" src="${escapeAttr(audioSrc)}"><source src="${escapeAttr(audioSrc)}" type="audio/mpeg"></audio>
+<audio id="audio" preload="auto"></audio>
 
 <script>
 (function() {
@@ -589,6 +635,28 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
   const btnRw = document.getElementById('btn-rw');
   const btnFw = document.getElementById('btn-fw');
   const status = document.getElementById('player-status');
+
+  const rawAudioBase64 = '${rawAudioBase64}';
+
+  let audioBytes = null;
+  let audioBlobUrl = null;
+
+  try {
+    const binary = atob(rawAudioBase64);
+    const len = binary.length;
+    audioBytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      audioBytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([audioBytes], { type: 'audio/mpeg' });
+    audioBlobUrl = URL.createObjectURL(blob);
+    audio.src = audioBlobUrl;
+  } catch (err) {
+    console.error('Blob URL creation error:', err);
+    try {
+      audio.src = 'data:audio/mpeg;base64,' + rawAudioBase64;
+    } catch {}
+  }
 
   let lyrics = [];
   try {
@@ -758,59 +826,212 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
     status.classList.add('is-error');
   }
 
-  play.addEventListener('click', async () => {
-    try {
-      if (audio.paused) {
-        status.textContent = 'Memuat audio...';
-        status.classList.remove('is-error');
-        await audio.play();
-        setPlaying();
-        status.textContent = 'alya chan assistant';
-      } else {
-        audio.pause();
-        setPaused();
+  // Web Audio API Fallback Support
+  let isWebAudioActive = false;
+  let audioCtx = null;
+  let decodedBuffer = null;
+  let bufferSource = null;
+  let webAudioStartTime = 0;
+  let webAudioOffset = 0;
+  let webAudioRaf = null;
+
+  async function getAudioContext() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      await audioCtx.resume();
+    }
+    return audioCtx;
+  }
+
+  async function getDecodedBuffer(ctx) {
+    if (decodedBuffer) return decodedBuffer;
+    if (!audioBytes || !ctx) return null;
+    status.textContent = 'Menyiapkan audio...';
+    const bufferCopy = audioBytes.buffer.slice(0);
+    decodedBuffer = await new Promise((resolve, reject) => {
+      ctx.decodeAudioData(bufferCopy, resolve, reject);
+    });
+    return decodedBuffer;
+  }
+
+  async function startWebAudio(offset) {
+    const ctx = await getAudioContext();
+    if (!ctx) throw new Error('Web Audio tidak didukung');
+
+    const buf = await getDecodedBuffer(ctx);
+    if (!buf) throw new Error('Audio tidak dapat didekode');
+
+    if (bufferSource) {
+      try { bufferSource.stop(); } catch {}
+      bufferSource = null;
+    }
+
+    const duration = buf.duration || 0;
+    const seek = Math.max(0, Math.min(offset || 0, duration));
+
+    bufferSource = ctx.createBufferSource();
+    bufferSource.buffer = buf;
+    bufferSource.connect(ctx.destination);
+
+    webAudioOffset = seek;
+    webAudioStartTime = ctx.currentTime - seek;
+
+    bufferSource.onended = () => {
+      if (isWebAudioActive && (ctx.currentTime - webAudioStartTime >= duration - 0.5)) {
+        stopWebAudio();
+        fill.style.width = '0%';
+        dot.style.left = '0%';
+        cur.textContent = '0:00';
+        resetLyrics();
       }
-    } catch (error) {
+    };
+
+    bufferSource.start(0, seek);
+    isWebAudioActive = true;
+    setPlaying();
+    status.textContent = 'alya chan assistant';
+    status.classList.remove('is-error');
+
+    syncWebAudioLoop(duration);
+  }
+
+  function pauseWebAudio() {
+    if (bufferSource && audioCtx) {
+      webAudioOffset = Math.max(0, audioCtx.currentTime - webAudioStartTime);
+      try { bufferSource.stop(); } catch {}
+      bufferSource = null;
+    }
+    if (webAudioRaf) {
+      cancelAnimationFrame(webAudioRaf);
+      webAudioRaf = null;
+    }
+    setPaused();
+  }
+
+  function stopWebAudio() {
+    pauseWebAudio();
+    webAudioOffset = 0;
+    isWebAudioActive = false;
+  }
+
+  function syncWebAudioLoop(duration) {
+    if (webAudioRaf) cancelAnimationFrame(webAudioRaf);
+    function loop() {
+      if (!isWebAudioActive || !audioCtx || !decodedBuffer) return;
+      const current = Math.max(0, Math.min(duration, audioCtx.currentTime - webAudioStartTime));
+      const percent = duration > 0 ? (current / duration) * 100 : 0;
+      fill.style.width = percent + '%';
+      dot.style.left = percent + '%';
+      cur.textContent = formatTime(current);
+      updateLyrics(current);
+      webAudioRaf = requestAnimationFrame(loop);
+    }
+    webAudioRaf = requestAnimationFrame(loop);
+  }
+
+  play.addEventListener('click', async () => {
+    // 1. Jika sedang memutar dengan Web Audio -> pause
+    if (isWebAudioActive && bufferSource) {
+      pauseWebAudio();
+      return;
+    }
+
+    // 2. Jika sedang memutar dengan HTML5 Audio -> pause
+    if (!audio.paused && !isWebAudioActive) {
+      audio.pause();
       setPaused();
-      console.error('Play error:', error);
-      if (error?.name === 'NotAllowedError') {
-        showAudioError('Pemutaran diblokir. Ketuk Play lagi.');
-      } else {
-        showAudioError('Gagal memutar audio (' + (error?.name || 'Error') + ')');
+      return;
+    }
+
+    // 3. Mulai memutar
+    status.textContent = 'Memuat audio...';
+    status.classList.remove('is-error');
+
+    // Jika sebelumnya sudah menggunakan Web Audio, lanjutkan Web Audio
+    if (isWebAudioActive && webAudioOffset > 0) {
+      try {
+        await startWebAudio(webAudioOffset);
+        return;
+      } catch (e) {
+        console.warn('Resume Web Audio gagal:', e);
+      }
+    }
+
+    // Coba HTML5 Audio terlebih dahulu
+    try {
+      const p = audio.play();
+      if (p !== undefined) {
+        await p;
+      }
+      setPlaying();
+      status.textContent = 'alya chan assistant';
+    } catch (html5Err) {
+      console.warn('HTML5 Audio play gagal, beralih ke Web Audio API:', html5Err);
+      // Fallback otomatis ke Web Audio API!
+      try {
+        const offset = audio.currentTime || webAudioOffset || 0;
+        await startWebAudio(offset);
+      } catch (webAudioErr) {
+        console.error('Semua pemutar audio gagal:', webAudioErr);
+        setPaused();
+        showAudioError('Audio gagal diputar (' + (webAudioErr?.message || 'Error') + ')');
       }
     }
   });
 
   heart.addEventListener('click', () => heart.classList.toggle('is-on'));
 
-  btnRw.addEventListener('click', () => {
-    const duration = Number(audio.duration);
-    if (!Number.isFinite(duration) || duration <= 0) return;
-    audio.currentTime = Math.max(0, (Number(audio.currentTime) || 0) - 10);
-    updateLyrics(audio.currentTime, { immediate: true });
-    updateProgress();
-  });
+  function seekTo(targetTime) {
+    if (isWebAudioActive && decodedBuffer) {
+      const duration = decodedBuffer.duration || 0;
+      const time = Math.max(0, Math.min(targetTime, duration));
+      if (bufferSource) {
+        startWebAudio(time);
+      } else {
+        webAudioOffset = time;
+        const percent = duration > 0 ? (time / duration) * 100 : 0;
+        fill.style.width = percent + '%';
+        dot.style.left = percent + '%';
+        cur.textContent = formatTime(time);
+        updateLyrics(time, { immediate: true });
+      }
+      return;
+    }
 
-  btnFw.addEventListener('click', () => {
     const duration = Number(audio.duration);
     if (!Number.isFinite(duration) || duration <= 0) return;
-    audio.currentTime = Math.min(duration, (Number(audio.currentTime) || 0) + 10);
-    updateLyrics(audio.currentTime, { immediate: true });
-    updateProgress();
-  });
-
-  function seekFromPointer(clientX) {
-    const duration = Number(audio.duration);
-    if (!Number.isFinite(duration) || duration <= 0) return;
-    const rect = bar.getBoundingClientRect();
-    if (!rect.width) return;
-    const x = Math.max(0, Math.min(clientX - rect.left, rect.width));
-    audio.currentTime = (x / rect.width) * duration;
+    audio.currentTime = Math.max(0, Math.min(targetTime, duration));
     updateLyrics(audio.currentTime, { immediate: true });
     updateProgress();
   }
 
+  function seekFromPointer(clientX) {
+    const duration = (isWebAudioActive && decodedBuffer) ? decodedBuffer.duration : Number(audio.duration);
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const rect = bar.getBoundingClientRect();
+    if (!rect.width) return;
+    const x = Math.max(0, Math.min(clientX - rect.left, rect.width));
+    seekTo((x / rect.width) * duration);
+  }
+
   bar.addEventListener('pointerdown', event => seekFromPointer(event.clientX));
+
+  btnRw.addEventListener('click', () => {
+    const current = (isWebAudioActive && decodedBuffer && audioCtx)
+      ? (bufferSource ? (audioCtx.currentTime - webAudioStartTime) : webAudioOffset)
+      : (Number(audio.currentTime) || 0);
+    seekTo(current - 10);
+  });
+
+  btnFw.addEventListener('click', () => {
+    const current = (isWebAudioActive && decodedBuffer && audioCtx)
+      ? (bufferSource ? (audioCtx.currentTime - webAudioStartTime) : webAudioOffset)
+      : (Number(audio.currentTime) || 0);
+    seekTo(current + 10);
+  });
 
   audio.addEventListener('loadedmetadata', () => {
     if (Number.isFinite(audio.duration)) dur.textContent = formatTime(audio.duration);
@@ -822,11 +1043,9 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
   });
 
   audio.addEventListener('error', () => {
-    const errorCode = audio.error?.code;
-    showAudioError(errorCode === 4
-      ? 'Format audio tidak didukung perangkat ini.'
-      : 'Audio gagal dimuat. Coba kirim perintah .play lagi.');
-    setPaused();
+    if (!isWebAudioActive) {
+      console.warn('Audio tag error, akan beralih ke Web Audio saat Play ditekan.');
+    }
   });
 
   audio.addEventListener('durationchange', () => {
@@ -835,7 +1054,7 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
 
   audio.addEventListener('timeupdate', updateProgress);
   audio.addEventListener('play', setPlaying);
-  audio.addEventListener('pause', () => { if (!audio.ended) setPaused(); });
+  audio.addEventListener('pause', () => { if (!audio.ended && !isWebAudioActive) setPaused(); });
   audio.addEventListener('ended', () => {
     setPaused();
     fill.style.width = '0%';
@@ -1068,18 +1287,14 @@ async function playMusic(alya, m, text) {
 
   // Coba kirimkan Web Player interaktif
   try {
-    const compressedBuffer = await compressAudio(originalBuffer);
-    const audioSrc = `data:audio/mpeg;base64,${compressedBuffer.toString('base64')}`;
-
-    if (Buffer.byteLength(audioSrc, 'utf8') > 8 * 1024 * 1024) {
-      throw new Error('Audio Base64 masih terlalu besar, kurangi bitrate FFMPEG.');
-    }
+    const compressedBuffer = await compressAudio(originalBuffer, durationSec);
+    const audioBase64 = compressedBuffer.toString('base64');
 
     const html = createMusicPlayer({
       title,
       artist,
       duration,
-      audioSrc,
+      audioBase64,
       imageSrc,
       lyrics: syncedLyrics
     });
