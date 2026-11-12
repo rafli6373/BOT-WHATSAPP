@@ -6,7 +6,6 @@ const ffmpegPath = require('ffmpeg-static');
 const yts = require('yt-search');
 const _YTMusicMod = require('ytmusic-api');
 const YTMusic = _YTMusicMod.default || _YTMusicMod;
-const sharp = require('sharp');
 const { ytmp3 } = require('../fitur/youtubedl');
 const METADATA_DECRYPTION_KEY = Buffer.from('C5D58EF67A7584E4A29F6C35BBC4EB12', 'hex');
 
@@ -22,33 +21,12 @@ const FFMPEG_CHANNELS = '1';
 const FFMPEG_CODEC = 'libopus';
 const FFMPEG_FORMAT = 'ogg';
 
-const REQUEST_TIMEOUT_MS = 15000;
-const OPTIONAL_REQUEST_TIMEOUT_MS = 8000;
-const DOWNLOAD_TIMEOUT_MS = 60000;
 const MAX_ORIGINAL_AUDIO_MB = 25;
 const MAX_ORIGINAL_AUDIO_SIZE = MAX_ORIGINAL_AUDIO_MB * 1024 * 1024;
 
-const MAX_COMPRESSED_AUDIO_MB = 2;
+const MAX_COMPRESSED_AUDIO_MB = 6;
 const MAX_COMPRESSED_AUDIO_SIZE = MAX_COMPRESSED_AUDIO_MB * 1024 * 1024;
-const MAX_PLAYER_PAYLOAD_SIZE = 4 * 1024 * 1024;
-const playInProgress = new Map();
-
-function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
-  return fetch(url, {
-    ...options,
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-}
-
-function withTimeout(promise, timeoutMs, message) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
-    })
-  ]).finally(() => clearTimeout(timer));
-}
+const MAX_PLAYER_PAYLOAD_SIZE = 1800 * 1024;
 
 const LRCLIB_API = 'https://lrclib.net/api';
 const LRCLIB_USER_AGENT = 'AnyaMD-Play2/1.0 (https://github.com/)';
@@ -69,12 +47,12 @@ async function getLRCLyrics({ title, artist, duration = 0, album = '' }) {
       params.set('duration', String(Math.round(durationNumber)));
     }
 
-    const res = await fetchWithTimeout(`${LRCLIB_API}/get?${params.toString()}`, {
+    const res = await fetch(`${LRCLIB_API}/get?${params.toString()}`, {
       headers: {
         Accept: 'application/json',
         'User-Agent': LRCLIB_USER_AGENT
       }
-    }, OPTIONAL_REQUEST_TIMEOUT_MS);
+    });
 
     if (res.status === 404 || res.status === 429 || !res.ok) return null;
 
@@ -198,24 +176,13 @@ function normalizeLyrics(lyrics = []) {
 }
 
 let ytMusicInstance = null;
-let ytMusicInitPromise = null;
 
 async function getYTMusic() {
-  if (ytMusicInstance) return ytMusicInstance;
-  if (!ytMusicInitPromise) {
-    const instance = new YTMusic();
-    ytMusicInitPromise = withTimeout(
-      instance.initialize(),
-      REQUEST_TIMEOUT_MS,
-      'YouTube Music initialization timed out'
-    ).then(() => {
-      ytMusicInstance = instance;
-      return instance;
-    }).finally(() => {
-      ytMusicInitPromise = null;
-    });
+  if (!ytMusicInstance) {
+    ytMusicInstance = new YTMusic();
+    await ytMusicInstance.initialize();
   }
-  return ytMusicInitPromise;
+  return ytMusicInstance;
 }
 
 function escapeHtml(text = '') {
@@ -264,14 +231,14 @@ async function savetube(url, { downloadType = 'audio', quality = '128kbps' } = {
 
   const videoId = idMatch[1];
 
-  const cdnRes = await fetchWithTimeout('https://media.savetube.vip/api/random-cdn', { headers: HEADERS })
+  const cdnRes = await fetch('https://media.savetube.vip/api/random-cdn', { headers: HEADERS })
     .then(v => v.json())
     .catch(() => null);
 
   if (!cdnRes?.cdn) throw new Error('CDN tidak tersedia');
   const cdn = cdnRes.cdn;
 
-  const info = await fetchWithTimeout(`https://${cdn}/v2/info`, {
+  const info = await fetch(`https://${cdn}/v2/info`, {
     method: 'POST',
     headers: HEADERS,
     body: JSON.stringify({ url: `https://www.youtube.com/watch?v=${videoId}` })
@@ -302,7 +269,7 @@ async function savetube(url, { downloadType = 'audio', quality = '128kbps' } = {
 
   if (!metadata?.key) throw new Error('Key download tidak ditemukan');
 
-  const dl = await fetchWithTimeout(`https://${cdn}/download`, {
+  const dl = await fetch(`https://${cdn}/download`, {
     method: 'POST',
     headers: HEADERS,
     body: JSON.stringify({
@@ -327,7 +294,7 @@ async function savetube(url, { downloadType = 'audio', quality = '128kbps' } = {
   };
 }
 
-async function savetubeRetry(url, opts, retry = 2) {
+async function savetubeRetry(url, opts, retry = 3) {
   let lastErr;
   for (let i = 0; i < retry; i++) {
     try {
@@ -349,42 +316,25 @@ async function savetubeRetry(url, opts, retry = 2) {
 async function downloadAudioBuffer(url) {
   if (!url) throw new Error('URL audio kosong');
 
-  const res = await fetchWithTimeout(
-    url,
-    { headers: { 'User-Agent': HEADERS['User-Agent'] } },
-    DOWNLOAD_TIMEOUT_MS
-  );
+  const res = await fetch(url, { headers: { 'User-Agent': HEADERS['User-Agent'] } });
   if (!res.ok) throw new Error(`Download audio gagal (${res.status})`);
 
-  const contentLength = Number(res.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > MAX_ORIGINAL_AUDIO_SIZE) {
-    throw new Error(`Audio asli melebihi batas ${MAX_ORIGINAL_AUDIO_MB} MB`);
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html') || contentType.includes('application/json')) {
+    throw new Error(`Data yang diterima bukan audio (${contentType})`);
   }
 
-  if (!res.body) throw new Error('Audio tidak memiliki isi');
-
-  const reader = res.body.getReader();
-  const chunks = [];
-  let totalSize = 0;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      totalSize += value.byteLength;
-      if (totalSize > MAX_ORIGINAL_AUDIO_SIZE) {
-        await reader.cancel();
-        throw new Error(`Audio asli melebihi batas ${MAX_ORIGINAL_AUDIO_MB} MB`);
-      }
-      chunks.push(Buffer.from(value));
-    }
-  } finally {
-    reader.releaseLock();
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (!buffer.length || buffer.length > MAX_ORIGINAL_AUDIO_SIZE) {
+    throw new Error('Buffer audio bermasalah');
   }
 
-  if (!totalSize) throw new Error('Audio yang diunduh kosong');
-  return Buffer.concat(chunks, totalSize);
+  const head = buffer.subarray(0, 30).toString('utf8').trim().toLowerCase();
+  if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('<?xml') || head.startsWith('<head')) {
+    throw new Error('Data yang diterima adalah halaman HTML, bukan file audio');
+  }
+
+  return buffer;
 }
 
 /* =========================================================
@@ -408,7 +358,6 @@ async function compressAudio(inputBuffer) {
         '-b:a', FFMPEG_BITRATE,
         '-ar', FFMPEG_SAMPLE_RATE,
         '-ac', FFMPEG_CHANNELS,
-        '-application', 'audio',
         '-f', FFMPEG_FORMAT,
         'pipe:1'
       ], {
@@ -421,19 +370,13 @@ async function compressAudio(inputBuffer) {
     const chunks = [];
     let outputSize = 0;
     let finished = false;
-    let compressionTimer;
 
     const fail = error => {
       if (finished) return;
       finished = true;
-      clearTimeout(compressionTimer);
       try { ffmpeg.kill('SIGKILL'); } catch {}
       reject(error);
     };
-
-    compressionTimer = setTimeout(() => {
-      fail(new Error('Kompresi audio timeout'));
-    }, DOWNLOAD_TIMEOUT_MS);
 
     ffmpeg.stdout.on('data', chunk => {
       outputSize += chunk.length;
@@ -443,7 +386,8 @@ async function compressAudio(inputBuffer) {
       chunks.push(chunk);
     });
 
-    ffmpeg.stderr.on('data', () => {});
+    let stderr = '';
+    ffmpeg.stderr.on('data', chunk => { stderr += chunk.toString(); });
 
     ffmpeg.on('error', error => {
       fail(error?.code === 'ENOENT' ? new Error('FFmpeg tidak ditemukan.') : error);
@@ -451,13 +395,12 @@ async function compressAudio(inputBuffer) {
 
     ffmpeg.on('close', code => {
       if (finished) return;
-      if (code !== 0) return fail(new Error(`FFmpeg gagal (${code})`));
+      if (code !== 0) return fail(new Error(`FFmpeg gagal (${code}): ${stderr.trim().slice(-150) || 'unknown error'}`));
 
       const output = Buffer.concat(chunks);
       if (!output.length) return fail(new Error('FFmpeg menghasilkan audio kosong'));
 
       finished = true;
-      clearTimeout(compressionTimer);
       resolve(output);
     });
 
@@ -477,15 +420,19 @@ async function getThumb(url) {
   try {
     if (!url) return Buffer.alloc(0);
 
-    const res = await fetchWithTimeout(url);
+    const res = await fetch(url);
     if (!res.ok) throw new Error('Thumbnail gagal diambil');
 
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > 5 * 1024 * 1024) throw new Error('Thumbnail terlalu besar');
+
     const raw = Buffer.from(await res.arrayBuffer());
-    return await sharp(raw)
-      .resize(250, 250, { fit: 'cover', position: 'center' })
-      .jpeg({ quality: 50 })
-      .toBuffer();
-  } catch {
+    if (!raw.length || raw.length > 5 * 1024 * 1024) {
+      throw new Error('Ukuran thumbnail tidak valid');
+    }
+    return raw;
+  } catch (error) {
+    console.error('[PLAY] Gagal mengambil thumbnail:', error);
     return Buffer.alloc(0);
   }
 }
@@ -548,6 +495,7 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
   .play { width: 52px; height: 52px; border-radius: 50%; background: #fff; color: #12070b; border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; flex: none; padding: 0; box-shadow: 0 6px 16px rgba(0,0,0,.4); transition: transform .15s ease; }
   .play:active { transform: scale(.93); }
   .note { margin-top: 12px; text-align: center; font-size: 10px; color: var(--muted); line-height: 1.6; }
+  .note.is-error { color: #ff9b9b; }
 </style>
 
 <div class="wrap">
@@ -615,12 +563,12 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
         </button>
       </div>
 
-      <div class="note">alya chan assistant</div>
+      <div class="note" id="player-status" role="status" aria-live="polite">alya chan assistant</div>
     </div>
   </div>
 </div>
 
-<audio id="audio" preload="metadata" src="${escapeAttr(audioSrc)}"></audio>
+<audio id="audio" preload="auto" src="${escapeAttr(audioSrc)}"></audio>
 
 <script>
 (function() {
@@ -640,6 +588,7 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
   const lyricsText = document.getElementById('lyrics-text');
   const btnRw = document.getElementById('btn-rw');
   const btnFw = document.getElementById('btn-fw');
+  const status = document.getElementById('player-status');
 
   let lyrics = [];
   try {
@@ -804,17 +753,28 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
     iconPause.style.display = 'none';
   }
 
+  function showAudioError(message) {
+    status.textContent = message;
+    status.classList.add('is-error');
+  }
+
   play.addEventListener('click', async () => {
     try {
       if (audio.paused) {
+        status.textContent = 'Memuat audio...';
+        status.classList.remove('is-error');
+        if (audio.readyState === 0) audio.load();
         await audio.play();
         setPlaying();
       } else {
         audio.pause();
         setPaused();
       }
-    } catch {
+    } catch (error) {
       setPaused();
+      showAudioError(error?.name === 'NotAllowedError'
+        ? 'Pemutaran diblokir. Ketuk Play lagi.'
+        : 'Audio gagal diputar. Coba perbarui WhatsApp.');
     }
   });
 
@@ -854,6 +814,18 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
     updateProgress();
   });
 
+  audio.addEventListener('canplay', () => {
+    if (!audio.paused) status.textContent = 'alya chan assistant';
+  });
+
+  audio.addEventListener('error', () => {
+    const errorCode = audio.error?.code;
+    showAudioError(errorCode === 4
+      ? 'Format audio tidak didukung perangkat ini.'
+      : 'Audio gagal dimuat. Coba kirim perintah .play lagi.');
+    setPaused();
+  });
+
   audio.addEventListener('durationchange', () => {
     if (Number.isFinite(audio.duration)) dur.textContent = formatTime(audio.duration);
   });
@@ -868,8 +840,6 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
     cur.textContent = '0:00';
     resetLyrics();
   });
-  audio.addEventListener('error', setPaused);
-
   setPaused();
 })();
 </script>
@@ -882,24 +852,26 @@ function createMusicPlayer({ title, artist, duration, audioSrc, imageSrc, lyrics
 
 async function sendMusicPlayer(alya, m, html) {
   const responseId = randomUUID();
-  const encodedResponse = Buffer.from(JSON.stringify({
-    response_id: responseId,
-    sections: [
-      {
-        view_model: {
-          primitive: {
-            __typename: 'GenAIaeacdsnwHtmlPrimitive',
-            payload: html,
-            trusted_sources: []
-          },
-          __typename: 'GenAISingleLayoutViewModel'
+  const encodedPayload = Buffer.from(
+    JSON.stringify({
+      response_id: responseId,
+      sections: [
+        {
+          view_model: {
+            primitive: {
+              __typename: 'GenAIaeacdsnwHtmlPrimitive',
+              payload: html,
+              trusted_sources: []
+            },
+            __typename: 'GenAISingleLayoutViewModel'
+          }
         }
-      }
-    ]
-  })).toString('base64');
+      ]
+    })
+  ).toString('base64');
 
-  if (Buffer.byteLength(encodedResponse, 'utf8') > MAX_PLAYER_PAYLOAD_SIZE) {
-    throw new Error('Player terlalu besar untuk dikirim. Coba lagu yang lebih pendek.');
+  if (Buffer.byteLength(encodedPayload, 'utf8') > MAX_PLAYER_PAYLOAD_SIZE) {
+    throw new Error('Kartu lagu terlalu besar untuk dikirim. Coba lagu yang lebih pendek.');
   }
 
   await alya.relayMessage(
@@ -919,7 +891,7 @@ async function sendMusicPlayer(alya, m, html) {
             messageType: 1,
             submessages: [{ messageType: 2, messageText: 'Music Player' }],
             unifiedResponse: {
-              data: encodedResponse
+              data: encodedPayload
             },
             contextInfo: {
               forwardingScore: 1,
@@ -939,7 +911,7 @@ async function sendMusicPlayer(alya, m, html) {
  * FUNGSI UTAMA — dipanggil dari case 'play'
  * ========================================================= */
 
-async function generateMusicPlayer(alya, m, text) {
+async function playMusic(alya, m, text) {
   let ytUrl = text.trim();
   let title = 'Unknown';
   let artist = 'Unknown Artist';
@@ -950,12 +922,9 @@ async function generateMusicPlayer(alya, m, text) {
   let album = '';
 
   if (!/youtube\.com|youtu\.be/i.test(text)) {
-    const searchResult = await withTimeout(
-      yts(text),
-      REQUEST_TIMEOUT_MS,
-      'Pencarian YouTube timeout'
-    );
-    const track = searchResult?.videos?.[0];
+    const ytm = await getYTMusic();
+    const songs = await ytm.search(text);
+    const track = songs.find(s => s.type === 'SONG') || songs[0];
 
     if (!track || !track.videoId) {
       throw new Error('NOT_FOUND');
@@ -963,18 +932,21 @@ async function generateMusicPlayer(alya, m, text) {
 
     trackIdForLyrics = track.videoId;
     ytUrl = `https://www.youtube.com/watch?v=${track.videoId}`;
-    title = track.title || 'Unknown';
-    artist = track.author?.name || 'Unknown Artist';
+    title = track.name || track.title || 'Unknown';
+    artist = track.artists?.length
+      ? track.artists.map(a => a.name).join(', ')
+      : (track.artist?.name || 'Unknown Artist');
 
-    durationSec = secondsFromTimestamp(track.timestamp);
+    durationSec = Number(track.duration || 0);
     duration = formatDuration(durationSec);
-    thumbUrl = track.thumbnail || '';
+
+    if (track.thumbnails?.length) {
+      thumbUrl = track.thumbnails[track.thumbnails.length - 1].url;
+    }
+
+    album = track.album?.name || track.album?.title || '';
   } else {
-    const detail = await withTimeout(
-      yts(ytUrl),
-      REQUEST_TIMEOUT_MS,
-      'Pencarian YouTube timeout'
-    );
+    const detail = await yts(ytUrl);
     const vid = detail?.videos?.[0];
 
     if (!vid) throw new Error('NOT_FOUND');
@@ -1003,11 +975,7 @@ async function generateMusicPlayer(alya, m, text) {
   if (!syncedLyrics.length && trackIdForLyrics) {
     try {
       const ytm = await getYTMusic();
-      const lyricsData = await withTimeout(
-        ytm.getLyrics(trackIdForLyrics),
-        OPTIONAL_REQUEST_TIMEOUT_MS,
-        'Pengambilan lirik timeout'
-      );
+      const lyricsData = await ytm.getLyrics(trackIdForLyrics);
       let fallbackLyrics = '';
 
       if (typeof lyricsData === 'string') {
@@ -1033,83 +1001,109 @@ async function generateMusicPlayer(alya, m, text) {
   syncedLyrics = normalizeLyrics(syncedLyrics);
 
   const thumb = await getThumb(thumbUrl);
-  const imageSrc = thumb?.length ? `data:image/jpeg;base64,${thumb.toString('base64')}` : '';
 
-  let audio;
+  const imageMime = thumbUrl.match(/^https?:\/\/.*\.(png|webp|gif)(?:[?#]|$)/i)?.[1]?.toLowerCase();
+  const imageType = imageMime === 'png'
+    ? 'image/png'
+    : imageMime === 'webp'
+      ? 'image/webp'
+      : imageMime === 'gif'
+        ? 'image/gif'
+        : 'image/jpeg';
+  const imageSrc = thumb.length
+    ? `data:${imageType};base64,${thumb.toString('base64')}`
+    : '';
+
+  let originalBuffer = null;
+
+  // 1. Coba Faa API terlebih dahulu (cepat & stabil)
   try {
-    audio = await savetubeRetry(ytUrl, { downloadType: 'audio', quality: '128kbps' });
-  } catch (primaryError) {
-    console.warn('[PLAY] SaveTube gagal, memakai fallback downloader:', primaryError.message);
-    const fallback = await withTimeout(
-      ytmp3(ytUrl),
-      DOWNLOAD_TIMEOUT_MS,
-      'Semua downloader audio timeout'
-    );
-    if (!fallback?.downloadUrl) throw primaryError;
-    audio = { url: fallback.downloadUrl };
-  }
-  if (!audio?.url) throw new Error('URL audio tidak tersedia');
-
-  const originalBuffer = await downloadAudioBuffer(audio.url);
-  const compressedBuffer = await compressAudio(originalBuffer);
-  const audioSrc = `data:audio/ogg;base64,${compressedBuffer.toString('base64')}`;
-
-  if (Buffer.byteLength(audioSrc, 'utf8') > 3 * 1024 * 1024) {
-    throw new Error('Audio terlalu besar untuk player. Coba lagu yang lebih pendek.');
+    const faaRes = await fetch(`https://api-faa.my.id/faa/ytplay?query=${encodeURIComponent(text.trim())}`);
+    if (faaRes.ok) {
+      const faaData = await faaRes.json();
+      if (faaData?.status && faaData?.result?.mp3) {
+        originalBuffer = await downloadAudioBuffer(faaData.result.mp3);
+        if (!title || title === 'Unknown') title = faaData.result.title || title;
+        if (!artist || artist === 'Unknown Artist') artist = faaData.result.author || artist;
+        if (!duration || duration === '0:00') duration = faaData.result.duration_timestamp || duration;
+        if (!thumbUrl) thumbUrl = faaData.result.thumbnail || '';
+      }
+    }
+  } catch (err) {
+    console.warn('[PLAY] Faa API gagal:', err.message);
   }
 
-  const html = createMusicPlayer({
-    title,
-    artist,
-    duration,
-    audioSrc,
-    imageSrc,
-    lyrics: syncedLyrics
-  });
-
-  await sendMusicPlayer(alya, m, html);
-
-  return { title, artist, duration };
-}
-
-async function playMusic(alya, m, text) {
-  const chatId = m.chat;
-  const startedAt = playInProgress.get(chatId);
-  if (startedAt && Date.now() - startedAt < 90000) {
-    throw new Error('Bot sedang memproses lagu lain. Coba lagi sebentar.');
-  }
-
-  playInProgress.set(chatId, Date.now());
-  try {
-    const query = String(text || '').trim();
-    if (!query) throw new Error('Masukkan judul lagu atau link YouTube.');
-
-    const response = await fetchWithTimeout(
-      `https://api-faa.my.id/faa/ytplay?query=${encodeURIComponent(query)}`,
-      { headers: { Accept: 'application/json' } },
-      30000
-    );
-    if (!response.ok) throw new Error(`API Faa gagal (${response.status})`);
-
-    const data = await response.json();
-    const audio = data?.result;
-    if (!data?.status || !audio?.mp3) throw new Error('Audio Faa tidak tersedia');
-
-    const title = audio.title || 'Audio YouTube';
-    const artist = audio.author || 'YouTube';
-    await alya.sendMessage(m.chat, {
-      audio: { url: audio.mp3 },
-      mimetype: 'audio/mpeg',
-      ptt: false,
-      fileName: `${title.replace(/[\\/:*?"<>|]/g, '').slice(0, 80)}.mp3`
-    }, { quoted: m });
-
-    return { title, artist, duration: audio.duration_timestamp || audio.duration || '0:00' };
-  } finally {
-    if (playInProgress.get(chatId) === startedAt || playInProgress.get(chatId)) {
-      playInProgress.delete(chatId);
+  // 2. Coba ytmp3 dari fitur/youtubedl jika belum berhasil
+  if (!originalBuffer) {
+    try {
+      const ytRes = await ytmp3(ytUrl);
+      if (ytRes?.downloadUrl) {
+        originalBuffer = await downloadAudioBuffer(ytRes.downloadUrl);
+        if (!title || title === 'Unknown') title = ytRes.title || title;
+        if (!thumbUrl) thumbUrl = ytRes.thumbnail || '';
+      }
+    } catch (err) {
+      console.warn('[PLAY] ytmp3 gagal:', err.message);
     }
   }
+
+  // 3. Fallback terakhir ke SaveTube
+  if (!originalBuffer) {
+    try {
+      const audio = await savetubeRetry(ytUrl, { downloadType: 'audio', quality: '128kbps' });
+      if (audio?.url) {
+        originalBuffer = await downloadAudioBuffer(audio.url);
+      }
+    } catch (err) {
+      console.warn('[PLAY] SaveTube gagal:', err.message);
+    }
+  }
+
+  if (!originalBuffer) {
+    throw new Error('Gagal mengunduh audio dari semua server.');
+  }
+
+  // Coba kirimkan Web Player interaktif
+  try {
+    const compressedBuffer = await compressAudio(originalBuffer);
+    const audioSrc = `data:audio/ogg;base64,${compressedBuffer.toString('base64')}`;
+
+    if (Buffer.byteLength(audioSrc, 'utf8') > 8 * 1024 * 1024) {
+      throw new Error('Audio Base64 masih terlalu besar, kurangi bitrate FFMPEG.');
+    }
+
+    const html = createMusicPlayer({
+      title,
+      artist,
+      duration,
+      audioSrc,
+      imageSrc,
+      lyrics: syncedLyrics
+    });
+
+    await sendMusicPlayer(alya, m, html);
+  } catch (playerError) {
+    console.warn('[PLAY] Web Player gagal, mengirim audio langsung:', playerError.message);
+    // Fallback: kirim audio langsung ke WhatsApp
+    await alya.sendMessage(m.chat, {
+      audio: originalBuffer,
+      mimetype: 'audio/mpeg',
+      ptt: false,
+      fileName: `${title.replace(/[\\/:*?"<>|]/g, '').slice(0, 80)}.mp3`,
+      contextInfo: {
+        externalAdReply: {
+          title: title,
+          body: `${artist} • ${duration}`,
+          thumbnail: thumb?.length ? thumb : undefined,
+          sourceUrl: ytUrl,
+          mediaType: 1,
+          renderLargerThumbnail: true
+        }
+      }
+    }, { quoted: m });
+  }
+
+  return { title, artist, duration };
 }
 
 module.exports = {
