@@ -4,10 +4,10 @@
  */
 
 async function askHy4(prompt, options = {}) {
-  let cookie = (process.env.HY4_APIKEY || process.env.HY4_COOKIE)?.trim();
+  let cookie = (process.env.HY4_COOKIE || process.env.HY4_APIKEY)?.trim();
   if (!cookie && typeof global._loadSecretsFromVault === 'function') {
     await global._loadSecretsFromVault().catch(() => {});
-    cookie = (process.env.HY4_APIKEY || process.env.HY4_COOKIE)?.trim();
+    cookie = (process.env.HY4_COOKIE || process.env.HY4_APIKEY)?.trim();
   }
 
   if (!cookie) {
@@ -19,8 +19,8 @@ async function askHy4(prompt, options = {}) {
 
   const payload = {
     agentId: "HunyuanDefault",
-    chatModelId: "hy4-preview-g",
-    modelId: 323,
+    chatModelId: process.env.HY4_MODEL || "hy4-g",
+    modelId: Number(process.env.HY4_MODEL_ID || 324),
     prompt: prompt,
     displayPrompt: prompt,
     networkSearch: true,         // Aktifkan Web Search
@@ -48,30 +48,79 @@ async function askHy4(prompt, options = {}) {
     throw new Error(`HTTP Error ${response.status}: ${response.statusText}`);
   }
 
-  // Parsing Server-Sent Events (SSE) Stream
+  // The endpoint may return SSE or a regular JSON response depending on the
+  // account and gateway version.
   const rawStream = await response.text();
-  const lines = rawStream.split("\n");
-
   let thinkingText = "";
   let finalText = "";
+  let apiError = "";
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("data:")) continue;
+  const appendItem = (item) => {
+    if (!item || typeof item !== "object") return;
+    const type = String(item.type || item.event || "").toLowerCase();
+    const content = item.msg ?? item.content ?? item.text ?? item.delta?.content;
+    const text = typeof content === "string" ? content : "";
 
-    const dataStr = trimmed.replace(/^data:\s*/, "");
-    if (!dataStr || dataStr === "[DONE]") continue;
-
-    try {
-      const item = JSON.parse(dataStr);
-      if (item.type === "thought" && item.msg) {
-        thinkingText += item.msg;
-      } else if (item.type === "text" && item.msg) {
-        finalText += item.msg;
-      }
-    } catch {
-      // Abaikan baris metadata non-JSON
+    if (type.includes("error") || item.error) {
+      apiError = apiError || String(item.error?.message || item.msg || item.message || "API menolak permintaan.");
+      return;
     }
+    if (type.includes("thought") || type.includes("reason")) {
+      thinkingText += text;
+      return;
+    }
+    if (text) {
+      finalText += text;
+      return;
+    }
+
+    const choices = Array.isArray(item.choices) ? item.choices : [];
+    for (const choice of choices) {
+      const value = choice?.delta?.content ?? choice?.message?.content ?? choice?.text;
+      if (typeof value === "string") finalText += value;
+    }
+    if (!text && !choices.length) {
+      for (const nested of [item.data, item.result, item.response]) {
+        if (typeof nested === "string") {
+          finalText += nested;
+        } else if (nested && typeof nested === "object") {
+          appendItem(nested);
+        }
+      }
+    }
+  };
+
+  const parseJson = (value) => {
+    try {
+      appendItem(JSON.parse(value));
+    } catch {
+      // Ignore non-JSON SSE metadata.
+    }
+  };
+
+  const trimmedBody = rawStream.trim();
+  if (trimmedBody.startsWith("{") || trimmedBody.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmedBody);
+      for (const item of (Array.isArray(parsed) ? parsed : [parsed])) appendItem(item);
+    } catch {
+      parseJson(trimmedBody);
+    }
+  } else {
+    for (const line of rawStream.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("data:")) {
+        const data = trimmed.replace(/^data:\s*/, "");
+        if (data && data !== "[DONE]") parseJson(data);
+      }
+    }
+  }
+
+  if (!finalText.trim() && apiError) {
+    if (/没有权限|无权|no permission|not authorized|unauthorized/i.test(apiError)) {
+      throw new Error("Akun Hunyuan tidak memiliki akses ke model Hy4. Perbarui cookie HY4_COOKIE atau pilih model yang diizinkan melalui HY4_MODEL dan HY4_MODEL_ID.");
+    }
+    throw new Error(`Hunyuan API: ${apiError}`);
   }
 
   // Jika ingin menyertakan proses pemikiran (Deep Think)
