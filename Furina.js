@@ -31103,7 +31103,7 @@ case 'restart': {
 if (!DinzTheCreator) return replytolak(mess.only.owner)
 await replyFurina(`⏳ Menarik update terbaru dari GitHub & me-restart *${global.botname}*...`)
 try {
-    const out = execSync('git fetch origin main && git checkout origin/main -- Furina.js settings.js supervisor.js index.js lib/ scrape/ fitur/', { encoding: 'utf8', timeout: 30000 })
+    const out = execSync('git fetch origin main && git checkout origin/main -- Furina.js supervisor.js index.js lib/ scrape/ fitur/', { encoding: 'utf8', timeout: 30000 })
     await replyFurina(`✅ *Update & Restart Berhasil!*\n${out ? out.trim() : 'Semua file kode sudah versi terbaru.'}`)
 } catch (e) {
     await replyFurina(`⚠️ Restarting (${e.message.split('\n')[0]})`)

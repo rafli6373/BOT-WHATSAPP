@@ -67,7 +67,7 @@ function syncLatestFromGit() {
   if (!fs.existsSync(path.join(__dirname, '.git'))) return;
   try {
     console.log('[Supervisor] Menarik update kode terbaru dari GitHub...');
-    execSync('git fetch origin main && git checkout origin/main -- Furina.js settings.js supervisor.js index.js lib/ scrape/ fitur/', {
+    execSync('git fetch origin main && git checkout origin/main -- Furina.js supervisor.js index.js lib/ scrape/ fitur/', {
       cwd: __dirname,
       stdio: 'inherit',
       timeout: 30000
