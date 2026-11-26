@@ -48030,6 +48030,7 @@ case 'anyeong': {
 break
 case 'tqtoto': {
   reply(`💖 *Terima kasih spesial untuk:*  
+➤ Paymira - Rafli
 ➤ QuantumJS – One for all Future of Modular JavaScript  
 ➤ FlowFalcon - Learn Coding  
 ➤ Isla Chan - Sharing  
@@ -48064,6 +48065,7 @@ Jangan lupa update terus ya biar tetap dapet fitur terbaru!
 Terima kasih telah menggunakan bot kami! 😊  
 
 💖 *Terima kasih spesial untuk:*  
+➤ Paymira - Rafli
 ➤ QuantumJS – One for all Future of Modular JavaScript  
 ➤ FlowFalcon - Learn Coding  
 ➤ MFK - Sharing Codes
