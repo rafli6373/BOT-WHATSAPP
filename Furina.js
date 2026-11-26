@@ -490,7 +490,7 @@ const DB_FILE = path.join(__dirname, 'database', 'database.json');
 const UNLIMITED_LIMIT_SENTINEL = '__FURINA_UNLIMITED__';
 const PREMIUM_QUOTA_COMMANDS = new Set([
     'furina2', 'furina3', 'furinabrat', 'ai', 'ai2', 'aio', 'hy4', 'alightmotionv2', 'allinone',
-    'amprem2', 'an1', 'an1dl', 'applemaps', 'ask', 'bypas', 'bypass', 'caritempat', 'ccgen',
+    'amprem2', 'an1', 'an1dl', 'apkvision', 'apkvisiondl', 'applemaps', 'ask', 'bypas', 'bypass', 'caritempat', 'ccgen',
     'cekfemboy', 'colorize', 'denoise', 'dl', 'enhance', 'facebook', 'facebookvid', 'fakebankjago',
     'fakegc', 'fakeig', 'fakelobby', 'fakelobbyml', 'fakeml', 'fakenotif', 'fakewafat', 'fb',
     'fbdl', 'fdroid', 'fdroiddl', 'fem', 'femboy', 'flux-edit', 'fluxedit', 'gachajodoh', 'gpt',
@@ -31507,6 +31507,7 @@ case 'allmenu': {
 ◣──────────❈
 ┣━━〔 ✨ *NEW FEATURE\` 」─✦
 │⦿ 〔 _${prefix}an1            
+│⦿ 〔 _${prefix}apkvision
 │⦿ 〔 _${prefix}upsw
 │⦿ 〔 _${prefix}spch           
 │⦿ 〔 _${prefix}fakedev
@@ -55244,6 +55245,226 @@ ${prefix + command} capcut mod`)
   } catch (e) {
     console.error(e)
     replyFurina('❌ Terjadi error saat proses!')
+  }
+}
+break
+case 'apkvision':
+case 'apkvisiondl': {
+  try {
+    let biaya = 3
+    let user = global.db.users[m.sender]
+
+    if (user.limit < biaya) {
+      return replyFurina(`❌ Limit kamu tidak cukup!
+
+💳 Dibutuhkan: ${biaya}
+📊 Limit kamu: ${user.limit}`)
+    }
+
+    if (!text) {
+      return replyFurina(`❌ Masukkan nama aplikasi/game atau link APKVision!
+
+📌 Contoh:
+${prefix + command} pou
+${prefix + command} https://apkvision.org/games/casual/pou-3d-133160/`)
+    }
+
+    const avHeaders = {
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "referer": "https://apkvision.org/"
+    }
+
+    async function apkVisionSearch(query) {
+      const url = `https://apkvision.org/?s=${encodeURIComponent(query)}`
+      const { data } = await axios.get(url, { headers: avHeaders, timeout: 15000 })
+      const $ = cheerio.load(data)
+      const results = []
+
+      $('a.apk-browse-card').each((_, el) => {
+        const link = $(el).attr('href')
+        const title = $(el).find('.apk-browse-card__title').text().trim()
+        const version = $(el).find('.apk-browse-card__version').text().trim()
+        const icon = $(el).find('.apk-browse-card__image img').attr('src')
+        if (title && link && link.includes('apkvision.org')) {
+          results.push({ title, version, link, icon })
+        }
+      })
+
+      return results.slice(0, 10)
+    }
+
+    async function apkVisionDownload(link) {
+      try {
+        if (!link || !link.includes('apkvision.org')) {
+          throw new Error('URL APKVision tidak valid!')
+        }
+
+        const { data: detailHtml } = await axios.get(link, { headers: avHeaders, timeout: 15000 })
+        const $ = cheerio.load(detailHtml)
+
+        const info = {}
+        $('table.appinfo tr').each((_, tr) => {
+          const k = $(tr).find('th').text().replace(/\s+/g, ' ').trim()
+          const v = $(tr).find('td').clone().children('template').remove().end().text().replace(/\s+/g, ' ').trim()
+          if (k && v) info[k] = v
+        })
+
+        const name = info['App Name'] || $('.ver-top-h1 h1').text().replace(/\s+APK$/i, '').trim() || $('h1').first().text().trim() || 'APKVision App'
+        const version = info['Latest Version'] || $('.ver-top-version').first().text().trim() || 'unknown'
+        const developer = info['Developer'] || '-'
+        const genre = info['Genre'] || '-'
+        const osVersion = info['OS Version'] || '-'
+        const packageName = info['Package name'] || '-'
+        const updated = info['Updated'] || '-'
+        const icon = $('.ver-top-l img').attr('src') || $('meta[property="og:image"]').attr('content') || null
+        const edition = $('.fdl-btn-edition').first().text().trim() || 'Original'
+
+        const step1Url = $('.b-dwn-spoiler__links a.fdl-btn').first().attr('href')
+        if (!step1Url) {
+          throw new Error('Halaman unduhan tidak ditemukan pada aplikasi ini.')
+        }
+
+        const { data: dlHtml } = await axios.get(step1Url, {
+          headers: { ...avHeaders, referer: link },
+          timeout: 15000
+        })
+        const $dl = cheerio.load(dlHtml)
+
+        const downloadUrl = $dl('a.fdl-btn.downad').first().attr('href')
+        const rawFileName = $dl('.apk-download-filename p').first().text().trim().split('?')[0]
+        const metaSpans = []
+        $dl('.apk-download-hero__meta span').each((_, s) => metaSpans.push($dl(s).text().trim()))
+        const sizeText = metaSpans.find(s => /MB|GB|KB/i.test(s)) || '-'
+
+        let sizeMB = 0
+        const sizeMatch = sizeText.match(/([\d.]+)\s*(KB|MB|GB)/i)
+        if (sizeMatch) {
+          const val = parseFloat(sizeMatch[1])
+          const unit = sizeMatch[2].toUpperCase()
+          sizeMB = unit === 'GB' ? val * 1024 : unit === 'KB' ? val / 1024 : val
+        }
+
+        return {
+          success: true,
+          file: {
+            name,
+            version,
+            developer,
+            genre,
+            osVersion,
+            packageName,
+            updated,
+            edition,
+            sizeText,
+            sizeMB,
+            fileName: rawFileName || `${name.replace(/[^a-zA-Z0-9._-]/g, '_')}-${version}.apk`,
+            icon
+          },
+          download: downloadUrl
+        }
+      } catch (err) {
+        return { success: false, message: err.message }
+      }
+    }
+
+    if (!text.includes('apkvision.org')) {
+      await Furina.sendMessage(m.chat, { react: { text: '🔍', key: m.key } })
+
+      const search = await apkVisionSearch(text)
+      if (!search.length) {
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
+        return replyFurina(`❌ Aplikasi tidak ditemukan di APKVision!
+
+💡 Coba kata kunci lain, contoh:
+${prefix + command} pou`)
+      }
+
+      const rows = search.map(res => ({
+        header: res.version || '',
+        title: res.title,
+        description: `Link: ${res.link}`,
+        id: `${prefix + command} ${res.link}`
+      }))
+
+      const msg = generateWAMessageFromContent(m.chat, {
+        viewOnceMessage: {
+          message: {
+            messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+            interactiveMessage: {
+              body: { text: `🔍 Ditemukan *${search.length}* hasil untuk "${text}" di APKVision.\n\nSilakan pilih aplikasi yang ingin kamu download:` },
+              footer: { text: 'Furina-chan Assistant' },
+              header: { title: '📦 Hasil Pencarian APKVision', hasMediaAttachment: false },
+              nativeFlowMessage: {
+                buttons: [{
+                  name: "single_select",
+                  buttonParamsJson: JSON.stringify({
+                    title: "Pilih Aplikasi",
+                    sections: [{ title: "Daftar Hasil APKVision", rows }]
+                  })
+                }]
+              }
+            }
+          }
+        }
+      }, { quoted: m })
+
+      await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
+      return await Furina.relayMessage(m.chat, msg.message, { messageId: msg.key.id })
+    }
+
+    await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } })
+    const res = await apkVisionDownload(text.trim())
+
+    if (!res.success) {
+      await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
+      return replyFurina(`❌ Gagal mengambil data APKVision:\n${res.message}`)
+    }
+
+    if (!res.download) {
+      await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
+      return replyFurina('❌ Link download langsung tidak ditemukan untuk aplikasi ini!')
+    }
+
+    user.limit -= biaya
+
+    const canSendDoc = res.file.sizeMB > 0 && res.file.sizeMB <= 150
+    let caption = `📦 *APKVISION DOWNLOAD*
+
+📱 *Nama:* ${res.file.name}
+🔢 *Versi:* ${res.file.version} (${res.file.edition})
+📦 *Package:* ${res.file.packageName}
+👨‍💻 *Developer:* ${res.file.developer}
+🏷️ *Genre:* ${res.file.genre}
+🤖 *Minimal OS:* ${res.file.osVersion}
+📏 *Ukuran:* ${res.file.sizeText}
+📅 *Update:* ${res.file.updated}
+🔗 *Direct Link:* ${res.download}
+
+${canSendDoc ? '📥 _Mengirim file APK ke chat..._' : '⚠️ _Ukuran file terlalu besar untuk dikirim langsung via dokumen WhatsApp (>150 MB), silakan unduh melalui Direct Link di atas._'}`
+
+    if (res.file.icon) {
+      await Furina.sendMessage(m.chat, {
+        image: { url: res.file.icon },
+        caption
+      }, { quoted: m })
+    } else {
+      await replyFurina(caption)
+    }
+
+    if (canSendDoc) {
+      await Furina.sendMessage(m.chat, {
+        document: { url: res.download },
+        fileName: res.file.fileName.endsWith('.apk') || res.file.fileName.endsWith('.xapk') || res.file.fileName.endsWith('.zip') ? res.file.fileName : `${res.file.fileName}.apk`,
+        mimetype: "application/vnd.android.package-archive"
+      }, { quoted: m })
+    }
+
+    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
+  } catch (e) {
+    console.error('[APKVISION ERROR]', e)
+    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
+    replyFurina('❌ Terjadi error saat memproses APKVision!')
   }
 }
 break
