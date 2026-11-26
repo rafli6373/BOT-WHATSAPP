@@ -25924,33 +25924,193 @@ case 'ptvsendall': {
 }
 break;
 		case 'gsmarena': {
-		if (!text) return replyFurina(`⚠️ Kirim nama HP.\nContoh: ${prefix}gsmarena Infinix`);
+		if (!text) {
+			return replyFurina(
+				`📱 *FITUR PENCARIAN SPESIFIKASI GSMARENA*\n\n` +
+				`Mencari spesifikasi lengkap smartphone langsung dari database *GSMArena*.\n\n` +
+				`*CARA PENGGUNAAN:*\n` +
+				`- Ketik \`${prefix + command} <nama hp>\`\n` +
+				`- Contoh: \`${prefix + command} redmi 10 5G\``
+			);
+		}
 		try {
-			const axios = (await import('axios')).default;
-			const query = encodeURIComponent(text);
-			const url = `https://api.siputzx.my.id/api/s/gsmarena?query=${query}`;
+			await Furina.sendMessage(m.chat, { react: { text: '🕕', key: m.key } });
+			const gsmHeaders = {
+				'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+				'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+				'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+				'Referer': 'https://www.gsmarena.com/'
+			};
 
-			const res = await axios.get(url);
-			const data = res.data.data;
-
-			if (!data || data.length === 0) return replyFurina(`❌ Tidak ditemukan hasil untuk: ${text}`);
-
-			for (let i = 0; i < Math.min(5, data.length); i++) {
-				const hp = data[i];
-				const imgRes = await axios.get(hp.thumbnail, { responseType: 'arraybuffer' });
-				const imgBuffer = Buffer.from(imgRes.data, 'binary');
-
-				const pesan = `*${i + 1}. ${hp.name}*\nDeskripsi: ${hp.description}`;
-
-				await Furina.sendMessage(m.chat, {
-					image: imgBuffer,
-					caption: pesan
-				}, { quoted: m });
+			const now = Date.now();
+			if (!global._gsmarenaIndexCache || (now - global._gsmarenaIndexCache.ts > 30 * 60 * 1000)) {
+				const { data: qsData } = await axios.get('https://www.gsmarena.com/quicksearch-8089.jpg', {
+					timeout: 15000,
+					headers: gsmHeaders
+				});
+				if (Array.isArray(qsData) && qsData.length >= 2) {
+					global._gsmarenaIndexCache = { ts: now, data: qsData };
+				}
 			}
 
+			const qsData = global._gsmarenaIndexCache?.data;
+			if (!qsData) throw new Error('Gagal memuat indeks database GSMArena.');
+
+			const brands = qsData[0] || {};
+			const phones = Array.isArray(qsData[1]) ? qsData[1] : [];
+			const q = text.trim().toLowerCase();
+			const qWords = q.split(/\s+/).filter(Boolean);
+
+			const matches = [];
+			for (const p of phones) {
+				const brand = String(brands[p[0]] || '').trim();
+				const model = String(p[2] || '').trim();
+				const fullName = `${brand} ${model}`.trim();
+				const fullLower = fullName.toLowerCase();
+				const modelLower = model.toLowerCase();
+				const tokensLower = `${fullLower} ${String(p[3] || '').toLowerCase()} ${String(p[5] || '').toLowerCase()}`;
+
+				if (!qWords.every(w => tokensLower.includes(w))) continue;
+
+				let score = 0;
+				if (modelLower === q || fullLower === q) score = 100;
+				else if (modelLower.startsWith(q) || fullLower.startsWith(q)) score = 85 - (modelLower.length - q.length) * 0.5;
+				else if (qWords.every(w => fullLower.includes(w))) score = 70 - fullLower.length * 0.2;
+				else score = 50;
+
+				const slug = `${brand}_${model}`.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+				matches.push({
+					score,
+					brand,
+					phoneId: p[1],
+					model,
+					fullName,
+					img: p[4] ? `https://fdn2.gsmarena.com/vv/bigpic/${p[4]}` : null,
+					url: `https://www.gsmarena.com/${slug}-${p[1]}.php`
+				});
+			}
+
+			matches.sort((a, b) => b.score - a.score || b.phoneId - a.phoneId);
+
+			if (matches.length === 0) {
+				await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+				return replyFurina(`❌ *TIDAK DITEMUKAN*\n\nTidak ditemukan perangkat untuk kata kunci *${text}* di GSMArena.`);
+			}
+
+			const top = matches[0];
+			const specAttr = {};
+			const rows = {};
+			let pageTitle = top.fullName;
+			let pageImg = top.img;
+
+			try {
+				const { data: html } = await axios.get(top.url, { timeout: 15000, headers: gsmHeaders });
+				const $ = cheerio.load(html);
+				$('[data-spec]').each((_, el) => {
+					const k = $(el).attr('data-spec');
+					const v = $(el).text().replace(/\s+/g, ' ').trim();
+					if (k && v && !specAttr[k]) specAttr[k] = v;
+				});
+				$('#specs-list tr').each((_, tr) => {
+					const ttl = $(tr).find('td.ttl').text().replace(/\s+/g, ' ').trim();
+					const nfo = $(tr).find('td.nfo').text().replace(/\s+/g, ' ').trim();
+					if (ttl && nfo && !rows[ttl]) rows[ttl] = nfo;
+				});
+				pageTitle = specAttr.modelname || $('h1.specs-phone-name-title').text().trim() || top.fullName;
+				pageImg = $('.specs-photo-main img').attr('src') || $('meta[property="og:image"]').attr('content') || top.img;
+			} catch (detailErr) {
+				console.warn('[GSMARENA DETAIL WARN]', detailErr.message);
+			}
+
+			let caption = `📱 *GSMARENA: ${pageTitle.toUpperCase()}*\n\n`;
+			const releaseInfo = specAttr.status || specAttr['released-hl'] || specAttr.year || rows['Status'] || rows['Announced'];
+			const netInfo = specAttr.nettech || rows['Technology'];
+			if (releaseInfo) caption += `📅 *Rilis:* ${releaseInfo}\n`;
+			if (netInfo) caption += `📶 *Jaringan:* ${netInfo}\n`;
+			caption += `\n`;
+
+			if (specAttr.dimensions || specAttr.weight || specAttr.sim || rows['Build']) {
+				caption += `📐 *BODI & SIM*\n`;
+				if (specAttr.dimensions || rows['Dimensions']) caption += `- *Dimensi:* ${specAttr.dimensions || rows['Dimensions']}\n`;
+				if (specAttr.weight || rows['Weight']) caption += `- *Berat:* ${specAttr.weight || rows['Weight']}\n`;
+				if (rows['Build']) caption += `- *Material:* ${rows['Build']}\n`;
+				if (specAttr.sim || rows['SIM']) caption += `- *SIM:* ${specAttr.sim || rows['SIM']}\n`;
+				caption += `\n`;
+			}
+
+			if (specAttr.displaytype || specAttr.displaysize || specAttr.displayresolution) {
+				caption += `🖥️ *LAYAR*\n`;
+				if (specAttr.displaytype || rows['Type']) caption += `- *Tipe:* ${specAttr.displaytype || rows['Type']}\n`;
+				if (specAttr.displaysize || rows['Size']) caption += `- *Ukuran:* ${specAttr.displaysize || rows['Size']}\n`;
+				if (specAttr.displayresolution || rows['Resolution']) caption += `- *Resolusi:* ${specAttr.displayresolution || rows['Resolution']}\n`;
+				if (specAttr.displayprotection || rows['Protection']) caption += `- *Proteksi:* ${specAttr.displayprotection || rows['Protection']}\n`;
+				caption += `\n`;
+			}
+
+			if (specAttr.os || specAttr.chipset || specAttr.cpu || specAttr.internalmemory) {
+				caption += `⚙️ *PERFORMA & MEMORI*\n`;
+				if (specAttr.os || rows['OS']) caption += `- *OS:* ${specAttr.os || rows['OS']}\n`;
+				if (specAttr.chipset || rows['Chipset']) caption += `- *Chipset:* ${specAttr.chipset || rows['Chipset']}\n`;
+				if (specAttr.cpu || rows['CPU']) caption += `- *CPU:* ${specAttr.cpu || rows['CPU']}\n`;
+				if (specAttr.gpu || rows['GPU']) caption += `- *GPU:* ${specAttr.gpu || rows['GPU']}\n`;
+				if (specAttr.internalmemory || rows['Internal']) caption += `- *Memori:* ${specAttr.internalmemory || rows['Internal']}${specAttr.memoryother ? ` (${specAttr.memoryother})` : ''}\n`;
+				if (specAttr.memoryslot || rows['Card slot']) caption += `- *Slot Kartu:* ${specAttr.memoryslot || rows['Card slot']}\n`;
+				caption += `\n`;
+			}
+
+			if (specAttr.cam1modules || specAttr.cam2modules) {
+				caption += `📸 *KAMERA*\n`;
+				if (specAttr.cam1modules) caption += `- *Utama:* ${specAttr.cam1modules}\n`;
+				if (specAttr.cam1features) caption += `- *Fitur:* ${specAttr.cam1features}\n`;
+				if (specAttr.cam1video) caption += `- *Video:* ${specAttr.cam1video}\n`;
+				if (specAttr.cam2modules) caption += `- *Selfie:* ${specAttr.cam2modules}${specAttr.cam2video ? ` (Video: ${specAttr.cam2video})` : ''}\n`;
+				caption += `\n`;
+			}
+
+			if (specAttr.batdescription1 || rows['Charging'] || specAttr['battype-hl']) {
+				caption += `🔋 *BATERAI*\n`;
+				if (specAttr.batdescription1) caption += `- *Kapasitas:* ${specAttr.batdescription1}\n`;
+				if (rows['Charging'] || specAttr['battype-hl']) caption += `- *Charging:* ${rows['Charging'] || specAttr['battype-hl']}\n`;
+				caption += `\n`;
+			}
+
+			caption += `📡 *KONEKTIVITAS & LAINNYA*\n`;
+			if (specAttr.wlan || rows['WLAN']) caption += `- *WLAN:* ${specAttr.wlan || rows['WLAN']}\n`;
+			if (specAttr.bluetooth || rows['Bluetooth']) caption += `- *Bluetooth:* ${specAttr.bluetooth || rows['Bluetooth']}\n`;
+			if (specAttr.nfc || rows['NFC']) caption += `- *NFC:* ${specAttr.nfc || rows['NFC']}\n`;
+			if (rows['Infrared port']) caption += `- *Infrared:* ${rows['Infrared port']}\n`;
+			if (specAttr.usb || rows['USB']) caption += `- *USB:* ${specAttr.usb || rows['USB']}\n`;
+			if (rows['3.5mm jack']) caption += `- *Audio Jack 3.5mm:* ${rows['3.5mm jack']}\n`;
+			if (specAttr.sensors || rows['Sensors']) caption += `- *Sensor:* ${specAttr.sensors || rows['Sensors']}\n`;
+			if (specAttr.colors || rows['Colors']) caption += `- *Warna:* ${specAttr.colors || rows['Colors']}\n`;
+			if (specAttr.price || rows['Price']) caption += `- *Harga Rilis:* ${specAttr.price || rows['Price']}\n`;
+
+			if (matches.length > 1) {
+				const others = matches.slice(1, 5).map(x => x.fullName).join(', ');
+				caption += `\n🔎 *Model Terkait:* ${others}\n`;
+			}
+
+			caption += `🔗 *Sumber:* ${top.url}`;
+
+			if (pageImg) {
+				try {
+					const imgRes = await axios.get(pageImg, { responseType: 'arraybuffer', timeout: 10000, headers: gsmHeaders });
+					await Furina.sendMessage(m.chat, {
+						image: Buffer.from(imgRes.data),
+						caption
+					}, { quoted: m });
+				} catch {
+					await replyFurina(caption);
+				}
+			} else {
+				await replyFurina(caption);
+			}
+
+			await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
 		} catch (e) {
-			console.error(e);
-			replyFurina("❌ Terjadi kesalahan: " + e.message);
+			console.error('[GSMARENA ERROR]', e.message);
+			await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+			replyFurina("❌ Terjadi kesalahan saat mengambil data GSMArena: " + e.message);
 		}
 	}
 	break;
