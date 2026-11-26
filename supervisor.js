@@ -62,7 +62,24 @@ function ensureDependencies() {
   return true;
 }
 
+
+function syncLatestFromGit() {
+  if (!fs.existsSync(path.join(__dirname, '.git'))) return;
+  try {
+    console.log('[Supervisor] Menarik update kode terbaru dari GitHub...');
+    execSync('git fetch origin main && git checkout origin/main -- Furina.js settings.js supervisor.js index.js lib/ scrape/ fitur/', {
+      cwd: __dirname,
+      stdio: 'inherit',
+      timeout: 30000
+    });
+    console.log('[Supervisor] Kode berhasil diperbarui ke versi terbaru GitHub!');
+  } catch (e) {
+    console.warn('[Supervisor] Gagal auto-sync git:', e.message);
+  }
+}
+
 function startBot() {
+  syncLatestFromGit();
   if (stopping) return;
   if (!Number.isInteger(maxOldSpaceSize) || maxOldSpaceSize < 128) {
     console.error('[Supervisor] BOT_MAX_OLD_SPACE_SIZE_MB harus bilangan bulat minimal 128.');

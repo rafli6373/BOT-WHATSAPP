@@ -31097,12 +31097,20 @@ if (m.isGroup) return reply(mess.only.private)
 Furina.chatModify({ pin: false }, m.chat)
 }
 break
-case 'restart':
+case 'gitpull':
+case 'updatebot':
+case 'restart': {
 if (!DinzTheCreator) return replytolak(mess.only.owner)
-replyFurina(`restarting ${global.botname}`)
-replyFurina(`Berhasil Restart ✅`)
-await sleep(3000)
+await replyFurina(`⏳ Menarik update terbaru dari GitHub & me-restart *${global.botname}*...`)
+try {
+    const out = execSync('git fetch origin main && git checkout origin/main -- Furina.js settings.js supervisor.js index.js lib/ scrape/ fitur/', { encoding: 'utf8', timeout: 30000 })
+    await replyFurina(`✅ *Update & Restart Berhasil!*\n${out ? out.trim() : 'Semua file kode sudah versi terbaru.'}`)
+} catch (e) {
+    await replyFurina(`⚠️ Restarting (${e.message.split('\n')[0]})`)
+}
+await sleep(2000)
 process.exit()
+}
 break
 case 'totalfeature':
 case 'totalfitur': 
