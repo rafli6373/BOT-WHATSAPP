@@ -43675,97 +43675,77 @@ case 'donate':
 case 'pay':
 case 'donasi':
 case 'payment': {
-    await Furina.sendMessage(m.chat, { react: { text: `⏱️`, key: m.key }});
+    await Furina.sendMessage(m.chat, { react: { text: '💖', key: m.key } });
 
-    async function getMedia(path) {
-        return await prepareWAMessageMedia({ image: { url: path } }, { upload: Furina.waUploadToServer });
-    }
-
-    let cards = [
-        {
-            header: proto.Message.InteractiveMessage.Header.create({
-                ...(await getMedia('./data/image/payment/dana.jpg')),
-                title: '',
-                gifPlayback: false,
-                subtitle: ownername,
-                hasMediaAttachment: true
-            }),
-            body: { text: `> Klik tombol DANA di bawah\n> DANA A/N: ${global.andana}` },
-            nativeFlowMessage: {
-                buttons: [
-                    {
-                        "name": "cta_copy",
-                        "buttonParamsJson": JSON.stringify({
-                            "display_text": "Copy No. DANA",
-                            "id": "dana_copy",
-                            "copy_code": global.nodana
-                        })
-                    }
-                ]
-            }
-        },
-        {
-            header: proto.Message.InteractiveMessage.Header.create({
-                ...(await getMedia('./data/image/payment/gopay.jpg')),
-                title: '',
-                gifPlayback: false,
-                subtitle: ownername,
-                hasMediaAttachment: true
-            }),
-            body: { text: `> Klik tombol GOPAY di bawah\n> GOPAY A/N: ${global.angopay}` },
-            nativeFlowMessage: {
-                buttons: [
-                    {
-                        "name": "cta_copy",
-                        "buttonParamsJson": JSON.stringify({
-                            "display_text": "Copy No. GOPAY",
-                            "id": "gopay_copy",
-                            "copy_code": global.nogopay
-                        })
-                    }
-                ]
-            }
-        },
-        {
-            header: proto.Message.InteractiveMessage.Header.create({
-                ...(await getMedia(global.qris)),
-                title: '',
-                gifPlayback: false,
-                subtitle: ownername,
-                hasMediaAttachment: true
-            }),
-            body: { text: `> SCAN QRIS di atas untuk semua pembayaran\n> Pastikan nominal sesuai` },
-            nativeFlowMessage: {
-                buttons: [
-                    {
-                        "name": "cta_url",
-                        "buttonParamsJson": JSON.stringify({
-                            "display_text": "Lihat QRIS Full",
-                            "url": global.qris,
-                            "merchant_url": "https://www.google.com"
-                        })
-                    }
-                ]
-            }
-        }
+    const qrisUrls = [
+        'https://qu.ax/vwanv.jpg',
+        'https://qu.ax/vwanv',
+        'https://put.icu/s/ihhqxc7c.jpg',
+        'https://c.termai.cc/i130/DceY.jpg'
     ];
 
-    let msg = generateWAMessageFromContent(m.chat, {
-        viewOnceMessage: {
-            message: {
-                interactiveMessage: {
-                    body: { text: `Halo @${m.sender.split('@')[0]} , berikut daftar metode pembayaran saya ya~` },
-                    footer: { text: `Terima kasih atas dukungannya!` },
-                    carouselMessage: {
-                        cards: cards,
-                        messageVersion: 1
-                    }
-                }
-            }
-        }
-    }, { quoted: m, userJid: Furina.user.id });
+    let qrisBuffer = null;
+    let activeQrisUrl = 'https://put.icu/s/ihhqxc7c.jpg';
 
-    await Furina.relayMessage(m.chat, msg.message, { messageId: msg.key.id });
+    for (const url of qrisUrls) {
+        try {
+            const res = await axios.get(url, {
+                responseType: 'arraybuffer',
+                timeout: 10000,
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+                }
+            });
+            const contentType = String(res.headers['content-type'] || '').toLowerCase();
+            const buf = Buffer.from(res.data);
+            if (res.status === 200 && contentType.startsWith('image/') && buf.length > 1024) {
+                qrisBuffer = buf;
+                activeQrisUrl = url;
+                break;
+            }
+        } catch (err) {
+            console.warn('[DONASI] Gagal memuat gambar dari ' + url + ':', err.message);
+        }
+    }
+
+    const caption = `╭━━━〔 💖 *SUPPORT ${global.botname}* 〕━━━⬣
+┃ Halo *@${m.sender.split('@')[0]}* 👋✨
+┃
+┃ Suka dengan fitur-fitur *${global.botname}*?
+┃ Yuk, ikut dukung pengembangan bot ini agar
+┃ server tetap *aktif 24 jam nonstop*, makin
+┃ cepat, dan terus menghadirkan fitur-fitur
+┃ AI, downloader, & hiburan terbaru untukmu! 🚀
+╰━━━━━━━━━━━━━━━━━━━━━━━━⬣
+
+╭━━━〔 💳 *METODE DONASI / PAYMENT* 〕━━━⬣
+┃ 📌 *QRIS All Payment* _(Scan gambar di atas)_
+┃    Mendukung semua E-Wallet & Mobile Banking
+┃ 💠 *DANA:* ${global.nodana || '-'}
+┃ 💠 *GoPay:* ${global.nogopay || '-'}
+┃ 💠 *OVO:* ${global.noovo || '-'}
+┃ 🔗 *Link QRIS:* ${activeQrisUrl}
+╰━━━━━━━━━━━━━━━━━━━━━━━━⬣
+
+_"Berapa pun dukungan yang kamu berikan sangat berarti bagi kami untuk terus berkarya. Terima kasih banyak orang baik, semoga rezekimu selalu dilancarkan dan berkah!"_ 🙏✨
+
+— *Paymira - Rafli*`;
+
+    if (qrisBuffer) {
+        await Furina.sendMessage(m.chat, {
+            image: qrisBuffer,
+            caption,
+            mentions: [m.sender]
+        }, { quoted: m });
+    } else {
+        await Furina.sendMessage(m.chat, {
+            text: caption,
+            mentions: [m.sender]
+        }, { quoted: m });
+    }
+
+    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
 }
 break;
 
