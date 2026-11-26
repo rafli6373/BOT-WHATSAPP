@@ -490,7 +490,7 @@ const DB_FILE = path.join(__dirname, 'database', 'database.json');
 const UNLIMITED_LIMIT_SENTINEL = '__FURINA_UNLIMITED__';
 const PREMIUM_QUOTA_COMMANDS = new Set([
     'furina2', 'furina3', 'furinabrat', 'ai', 'ai2', 'aio', 'hy4', 'alightmotionv2', 'allinone',
-    'amprem2', 'an1', 'an1dl', 'apkvision', 'apkvisiondl', 'applemaps', 'ask', 'bypas', 'bypass', 'caritempat', 'ccgen',
+    'amprem2', 'an1', 'an1dl', 'apkvision', 'apkvisiondl', 'apkvison', 'apkvisondl', 'applemaps', 'ask', 'bypas', 'bypass', 'caritempat', 'ccgen',
     'cekfemboy', 'colorize', 'denoise', 'dl', 'enhance', 'facebook', 'facebookvid', 'fakebankjago',
     'fakegc', 'fakeig', 'fakelobby', 'fakelobbyml', 'fakeml', 'fakenotif', 'fakewafat', 'fb',
     'fbdl', 'fdroid', 'fdroiddl', 'fem', 'femboy', 'flux-edit', 'fluxedit', 'gachajodoh', 'gpt',
@@ -55249,7 +55249,9 @@ ${prefix + command} capcut mod`)
 }
 break
 case 'apkvision':
-case 'apkvisiondl': {
+case 'apkvisiondl':
+case 'apkvison':
+case 'apkvisondl': {
   try {
     let biaya = 3
     let user = global.db.users[m.sender]
