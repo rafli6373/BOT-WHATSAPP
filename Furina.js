@@ -25252,7 +25252,13 @@ case 'spesifikasi': {
     }
     async function request(url) {
         const { data } = await axios.get(url, {
-            headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }
+            timeout: 15000,
+            headers: {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
+                "Referer": "https://carisinyal.com/"
+            }
         });
         return data;
     }
@@ -25281,10 +25287,18 @@ case 'spesifikasi': {
         const $ = cheerio.load(html);
         const specs = {};
 
-        $("table.box-info tr.box-baris").each((_, el) => {
-            const key = $(el).find("td.kolom-satu").text().trim();
-            const value = $(el).find("td.kolom-dua").text().trim();
-            if (key && value) specs[key] = value;
+        $(".box-info .box-baris").each((_, el) => {
+            const label = $(el).find(".kolom-satu").clone();
+            label.find("a, style, script").remove();
+            const key = label.text().trim();
+
+            const valueElement = $(el).find(".kolom-dua").clone();
+            valueElement.find("style, script, .cssl, .cssl-link, .cssl-inline, .csspec-b, .csspec-chip").remove();
+            const value = valueElement.text().trim();
+
+            if (key && value && !Object.prototype.hasOwnProperty.call(specs, key)) {
+                specs[key] = value;
+            }
         });
 
         const get = (...keys) => {
@@ -25421,9 +25435,13 @@ case 'spesifikasi': {
         await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
 
     } catch (e) {
-        console.error(e);
+        const status = e.response?.status;
+        console.error('[SPEKHP ERROR]', status ? `HTTP ${status} - ${e.config?.url || 'Carisinyal'}` : e.message);
         await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
-        replyFurina(`❌ *GAGAL MENGAMBIL DATA*\n\nMaaf, sistem mengalami gangguan saat mencoba mengambil data dari *Carisinyal*. Silakan coba lagi nanti.`);
+        const errorMessage = status === 403
+            ? `Carisinyal menolak permintaan dari server bot (HTTP 403). Coba lagi nanti atau hubungi admin hosting; akses dari IP server mungkin dibatasi Carisinyal.`
+            : `Sistem mengalami gangguan saat mengambil data dari Carisinyal${status ? ` (HTTP ${status})` : ''}. Silakan coba lagi nanti.`;
+        replyFurina(`❌ *GAGAL MENGAMBIL DATA*\n\n${errorMessage}`);
     }
 }
 break;
