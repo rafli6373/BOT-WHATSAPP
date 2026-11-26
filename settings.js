@@ -79,7 +79,7 @@ global.thumbnailvid = 'https://x.xcute.workers.dev/f/videos/a1ad3beed558.mp4' //
 global.version = "0.18.0"
 global.welcomeBg = 'https://i.ibb.co/4YBNyvP/mountain-sunset.jpg';
 global.goodbyeBg = 'https://i.ibb.co/4YBNyvP/images-76.jpg';
-global.qris = 'https://put.icu/s/ihhqxc7c.jpg';
+global.qris = 'https://x.xcute.workers.dev/f/images/0de427cc62c3.jpg';
 // Payload QRIS statis DANA Business; nominal ditambahkan oleh command .bayar.
 var _0x5d308d=_0x5bc8;function _0x5bc8(_0x57747f,_0x385215){_0x57747f=_0x57747f-0x188;var _0x361194=_0x3611();var _0x5bc8bb=_0x361194[_0x57747f];return _0x5bc8bb;}function _0x3611(){var _0x3a40f3=['36742374kZswYg','3331370XMkBXv','00020101021126570011ID.DANA.WWW011893600915357629631302095762963130303UMI51440014ID.CO.QRIS.WWW0215ID10243085883330303UMI5204481453033605802ID5910Rafli\x20Botz6015Kabupaten\x20Sidoa61056127163043555','7063045YSeQMX','14657920KWOUMq','1149255GTVbZO','184113HqdTst','76DOkbsh','qrisStatic','3711560avBpCr','6nfGiVv'];_0x3611=function(){return _0x3a40f3;};return _0x3611();}(function(_0x2c766c,_0x17197c){var _0x18da68=_0x5bc8,_0x56d380=_0x2c766c();while(!![]){try{var _0x38d60e=parseInt(_0x18da68(0x192))/0x1+parseInt(_0x18da68(0x18b))/0x2+parseInt(_0x18da68(0x188))/0x3*(parseInt(_0x18da68(0x189))/0x4)+-parseInt(_0x18da68(0x190))/0x5+-parseInt(_0x18da68(0x18c))/0x6*(-parseInt(_0x18da68(0x18e))/0x7)+parseInt(_0x18da68(0x191))/0x8+-parseInt(_0x18da68(0x18d))/0x9;if(_0x38d60e===_0x17197c)break;else _0x56d380['push'](_0x56d380['shift']());}catch(_0x180f24){_0x56d380['push'](_0x56d380['shift']());}}}(_0x3611,0xf044b),global[_0x5d308d(0x18a)]=_0x5d308d(0x18f));
 global.videothumb = 'https://x.xcute.workers.dev/f/videos/a1ad3beed558.mp4' //buat video/gif di allmenunya ngab wkwk
@@ -153,7 +153,7 @@ global.themeemoji = '🏞️'
 global.wm = "Paymira | MD✨"
 global.botscript = 'Dah gede nyari sc 🗿🖕' //script link
 global.packname = "Paymira | MD✨"
-global.author = "\n\nCreate by Paymira MD\n Dev : 𝚁𝚊𝚏𝚕𝚒 𝚇 𝙸𝚗𝚍𝚊𝚑"
+global.author = "\n\nCreate by Paymira MD\n Dev : ғᴀʟʟᴢx ɪɴғɪɴɪᴛʏ"
 global.creator = "6289503961875@s.whatsapp.net"
 //======================== CPANEL FITUR ===========================\\
 global.domain = '' // Isi Domain Lu jangan kasih tanda / di akhir link
