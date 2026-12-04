@@ -31006,35 +31006,189 @@ case 'stickmeme': {
 
     const quoted = m.quoted || m;
     const qMime = (quoted.msg || quoted).mimetype || (quoted.m || quoted).mimetype || '';
-    const hasImage = /image/.test(qMime) || !!(quoted.msg?.message?.imageMessage || quoted.message?.imageMessage);
+    const hasImage = /image|webp/.test(qMime) || !!(quoted.msg?.message?.imageMessage || quoted.message?.imageMessage || quoted.msg?.message?.stickerMessage || quoted.message?.stickerMessage);
 
     if (!hasImage) {
-        return replyFurina(`Kirim/Balas Gambar Dengan Caption ${prefix + command} text1|text2`)
+        return replyFurina(`Kirim/Balas Gambar atau Stiker Dengan Caption ${prefix + command} text1|text2`)
     }
 
     const memeText = (text || '').trim();
     if (!memeText) return replyFurina(`Usage: ${prefix + command} text1|text2`)
 
-    try {
-        const atas = memeText.split('|')[0]?.trim() || '-';
-        const bawah = memeText.split('|')[1]?.trim() || '-';
-        const mediaPath = await Furina.downloadAndSaveMediaMessage(quoted);
-        const upload = await UploadFileUgu(mediaPath);
-        const memeUrl = `https://api.memegen.link/images/custom/${encodeURIComponent(atas)}/${encodeURIComponent(bawah)}.png?background=${encodeURIComponent(upload.url || upload.file || upload.link || upload.path || '')}`;
+    await Furina.sendMessage(m.chat, { react: { text: '⏱️', key: m.key } });
 
-        await Furina.sendImageAsSticker(m.chat, memeUrl, m, {
+    let tempMediaPath = null;
+    try {
+        const cleanSlot = s => {
+            const trimmed = (s || '').trim();
+            return (!trimmed || trimmed === '-' || trimmed === '_') ? '' : trimmed;
+        };
+        const hasPipe = memeText.includes('|');
+        const parts = memeText.split('|');
+        const atas = cleanSlot(parts[0]);
+        const bawah = hasPipe ? cleanSlot(parts.slice(1).join('|')) : '';
+
+        if (!atas && !bawah) {
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+            return replyFurina(`Usage: ${prefix + command} text1|text2`);
+        }
+
+        // Ambil buffer gambar langsung tanpa harus upload ke pihak ketiga
+        let rawBuffer = null;
+        if (typeof quoted.download === 'function') {
+            rawBuffer = await quoted.download();
+        }
+        if (!Buffer.isBuffer(rawBuffer) || !rawBuffer.length) {
+            tempMediaPath = await Furina.downloadAndSaveMediaMessage(quoted);
+            rawBuffer = fs.readFileSync(tempMediaPath);
+        }
+        if (!Buffer.isBuffer(rawBuffer) || !rawBuffer.length) {
+            throw new Error('Gagal mengunduh media gambar.');
+        }
+
+        const sharp = require('sharp');
+        const { createCanvas, loadImage, registerFont } = require('./lib/canvas');
+
+        // Normalisasi gambar (support JPG, PNG, WebP/stiker, auto-orientasi EXIF)
+        const baseSharp = sharp(rawBuffer, { animated: false }).rotate();
+        const meta = await baseSharp.metadata();
+        let targetW = meta.width || 512;
+        let targetH = meta.height || 512;
+        const maxSide = Math.max(targetW, targetH);
+        if (maxSide < 512) {
+            const scale = 512 / maxSide;
+            targetW = Math.round(targetW * scale);
+            targetH = Math.round(targetH * scale);
+        } else if (maxSide > 1024) {
+            const scale = 1024 / maxSide;
+            targetW = Math.round(targetW * scale);
+            targetH = Math.round(targetH * scale);
+        }
+
+        const pngBuffer = await baseSharp
+            .resize(targetW, targetH, { fit: 'inside' })
+            .png()
+            .toBuffer();
+
+        const img = await loadImage(pngBuffer);
+        const width = img.width || targetW;
+        const height = img.height || targetH;
+        const canvas = createCanvas(width, height);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+
+        // Daftarkan font Impact bawaan repo untuk tampilan meme klasik
+        const impactPath = path.join(__dirname, 'src', 'nulis', 'font', 'impact.ttf');
+        const fallbackFontPath = path.join(__dirname, 'src', 'font', 'Roboto-Black.ttf');
+        let fontFamily = 'Impact, "Arial Black", sans-serif';
+        if (registerFont(impactPath, { family: 'MemeImpact' })) {
+            fontFamily = 'MemeImpact';
+        } else if (registerFont(fallbackFontPath, { family: 'MemeFallbackBold' })) {
+            fontFamily = 'MemeFallbackBold';
+        }
+
+        const wrapTextLines = (rawText, maxWidth, fontSize) => {
+            ctx.font = `bold ${fontSize}px "${fontFamily}", Impact, sans-serif`;
+            const words = rawText.toUpperCase().split(/\s+/).filter(Boolean);
+            const lines = [];
+            let current = '';
+
+            for (const word of words) {
+                const candidate = current ? `${current} ${word}` : word;
+                if (ctx.measureText(candidate).width <= maxWidth) {
+                    current = candidate;
+                } else {
+                    if (current) lines.push(current);
+                    // Jika 1 kata lebih panjang dari maxWidth, pecah per karakter
+                    if (ctx.measureText(word).width > maxWidth) {
+                        let chunk = '';
+                        for (const ch of word) {
+                            if (ctx.measureText(chunk + ch).width > maxWidth && chunk) {
+                                lines.push(chunk);
+                                chunk = ch;
+                            } else {
+                                chunk += ch;
+                            }
+                        }
+                        current = chunk;
+                    } else {
+                        current = word;
+                    }
+                }
+            }
+            if (current) lines.push(current);
+            return lines;
+        };
+
+        const drawMemeBlock = (rawText, position) => {
+            if (!rawText) return;
+            const maxWidth = width * 0.92;
+            const maxBlockHeight = height * 0.36;
+            let fontSize = Math.max(24, Math.min(110, Math.round(Math.min(width, height) * 0.13)));
+            let lines = [];
+
+            while (fontSize >= 18) {
+                lines = wrapTextLines(rawText, maxWidth, fontSize);
+                const lineHeight = fontSize * 1.12;
+                if (lines.length * lineHeight <= maxBlockHeight || fontSize <= 20) {
+                    break;
+                }
+                fontSize -= 4;
+            }
+
+            ctx.font = `bold ${fontSize}px "${fontFamily}", Impact, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#FFFFFF';
+            ctx.strokeStyle = '#000000';
+            ctx.lineJoin = 'round';
+            ctx.miterLimit = 2;
+            ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.17));
+
+            const lineHeight = fontSize * 1.12;
+            const margin = Math.max(12, Math.round(height * 0.035));
+
+            if (position === 'top') {
+                ctx.textBaseline = 'top';
+                lines.forEach((line, idx) => {
+                    const y = margin + idx * lineHeight;
+                    ctx.strokeText(line, width / 2, y);
+                    ctx.fillText(line, width / 2, y);
+                });
+            } else {
+                ctx.textBaseline = 'bottom';
+                for (let i = 0; i < lines.length; i++) {
+                    const line = lines[lines.length - 1 - i];
+                    const y = height - margin - i * lineHeight;
+                    ctx.strokeText(line, width / 2, y);
+                    ctx.fillText(line, width / 2, y);
+                }
+            }
+        };
+
+        drawMemeBlock(atas, 'top');
+        drawMemeBlock(bawah, 'bottom');
+
+        const memeBuffer = await Promise.resolve(canvas.toBuffer('image/png'));
+
+        await Furina.sendImageAsSticker(m.chat, memeBuffer, m, {
             packname: global.packname,
             author: global.author
-        })
+        });
 
-        user.limit -= biaya
+        user.limit -= biaya;
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
         return replyFurina(`✅ Sticker meme berhasil dibuat!
 
 💰 Biaya : ${biaya} limit
-📊 Sisa limit kamu : ${user.limit}`)
+📊 Sisa limit kamu : ${user.limit}`);
     } catch (err) {
-        console.error('[smeme]', err)
-        return replyFurina('❌ Gagal membuat sticker meme. Pastikan gambar valid dan format teks benar.')
+        console.error('[smeme]', err);
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+        return replyFurina('❌ Gagal membuat sticker meme. Pastikan gambar valid dan format teks benar.');
+    } finally {
+        if (tempMediaPath && fs.existsSync(tempMediaPath)) {
+            try { fs.unlinkSync(tempMediaPath); } catch {}
+        }
     }
 }
 break
