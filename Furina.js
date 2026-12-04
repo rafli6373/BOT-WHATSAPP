@@ -60595,38 +60595,48 @@ ${breakdownText}
     break;
 }
 case 'ttstalk':
+case 'tiktokstalk':
 case 'tikttokstalk': {
     if (!text) return m.reply(`Masukkan username TikTok!\n\n*Contoh:* ${prefix + command} yuusuke_yamada1101`);
     
     const username = text.trim()
-        .replace(/^https?:\/\/(www\.)?tiktok\.com\/@/i, '')
+        .replace(/^https?:\/\/(www\.|m\.)?tiktok\.com\/@/i, '')
         .replace(/^@/, '')
         .split(/[/?\s]/)[0];
     if (!username) return m.reply(`Username TikTok tidak valid.\n\n*Contoh:* ${prefix + command} yuusuke_yamada1101`);
 
+    await Furina.sendMessage(m.chat, { react: { text: '⏱️', key: m.key } });
+
     try {
-  
-        const getSession = await axios.get('https:lity/on4t.com/tiktok-username-analyzer', {
+        const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        const getSession = await axios.get('https://on4t.com/tiktok-username-analyzer', {
             timeout: 20000,
             headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'User-Agent': ua,
                 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+                'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
                 'Upgrade-Insecure-Requests': '1'
             }
         });
 
         const cookies = getSession.headers['set-cookie'];
-        if (!cookies) return m.reply('❌ Gagal mendapatkan session (Cookie) dari server on4t.');
+        if (!cookies || !cookies.length) {
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+            return m.reply('❌ Gagal mendapatkan session (Cookie) dari server on4t.');
+        }
         
         const cookieString = cookies.map(c => c.split(';')[0]).join('; ');
 
-        const html = getSession.data;
+        const html = String(getSession.data || '');
         const csrfMatch = html.match(/<meta name="csrf-token" content="(.*?)"/i);
-        if (!csrfMatch) return m.reply('❌ Gagal mendapatkan CSRF Token terbaru dari website.');
+        if (!csrfMatch) {
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+            return m.reply('❌ Gagal mendapatkan CSRF Token terbaru dari website.');
+        }
         const csrfToken = csrfMatch[1];
 
         const postHeaders = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'User-Agent': ua,
             'Accept': 'application/json, text/plain, */*',
             'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
             'Content-Type': 'application/json',
@@ -60644,26 +60654,48 @@ case 'tikttokstalk': {
             axios.post('https://on4t.com/tiktok-user-info', 
                 { username: username }, 
                 { timeout: 20000, headers: { ...postHeaders, 'Referer': 'https://on4t.com/tiktok-username-analyzer' } }
-            ).catch(() => ({ data: null })),
+            ).catch(err => {
+                console.warn('[TTSTALK] tiktok-user-info warn:', err.response?.status || err.message);
+                return { data: null };
+            }),
             
             axios.post('https://on4t.com/tiktok-fake-follower-checker', 
                 { username: username }, 
                 { timeout: 20000, headers: { ...postHeaders, 'Referer': 'https://on4t.com/tiktok-fake-follower-checker' } }
-            ).catch(() => ({ data: null }))
+            ).catch(err => {
+                console.warn('[TTSTALK] tiktok-fake-follower-checker warn:', err.response?.status || err.message);
+                return { data: null };
+            })
         ]);
 
         const stalkData = stalkResponse.data;
         const fakeFollData = fakeFollResponse.data;
 
-        if (!stalkData || !stalkData.user) {
+        if ((!stalkData || !stalkData.user) && (!fakeFollData || !fakeFollData.success)) {
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
             return m.reply('❌ User TikTok tidak ditemukan atau akun di-private.');
         }
 
-        const { user } = stalkData;
-        const stats = stalkData.stats || {};
+        const user = stalkData?.user || {
+            uniqueId: fakeFollData.username || username,
+            nickname: fakeFollData.nickname || '-',
+            id: '-',
+            signature: '',
+            verified: Boolean(fakeFollData.is_verified),
+            privateAccount: false,
+            avatarLarger: fakeFollData.avatar || null
+        };
+        const stats = stalkData?.stats || {
+            followerCount: fakeFollData?.followers,
+            followingCount: fakeFollData?.following,
+            heartCount: fakeFollData?.total_likes,
+            videoCount: fakeFollData?.posts
+        };
         const formatCount = value => {
-            const count = Number(value);
-            return Number.isFinite(count) ? count.toLocaleString('id-ID') : '-';
+            if (value === null || value === undefined || value === '') return '-';
+            const clean = typeof value === 'string' ? value.replace(/,/g, '') : value;
+            const count = Number(clean);
+            return Number.isFinite(count) ? count.toLocaleString('id-ID') : String(value);
         };
 
         let caption = `*T I K T O K - S T A L K E R*\n\n`;
@@ -60678,7 +60710,7 @@ case 'tikttokstalk': {
         caption += `*📊 S T A T I S T I K*\n`;
         caption += `👥 *Followers:* ${formatCount(stats.followerCount)}\n`;
         caption += `🫂 *Following:* ${formatCount(stats.followingCount)}\n`;
-        caption += `❤️ *Likes:* ${formatCount(stats.heartCount)}\n`;
+        caption += `❤️ *Likes:* ${formatCount(stats.heartCount ?? stats.heart)}\n`;
         caption += `🎬 *Videos:* ${formatCount(stats.videoCount)}\n\n`;
 
         if (fakeFollData && fakeFollData.success) {
@@ -60700,27 +60732,44 @@ case 'tikttokstalk': {
         const profileUsername = user.uniqueId || username;
         caption += `🔗 *Link Profile:* https://www.tiktok.com/@${profileUsername}`;
 
-        // 4. Kirim dengan Avatar Besar (Resolusi Tinggi)
-        const avatarUrl = user.avatarLarger || user.avatarMedium || user.avatarThumb;
+        // Kirim dengan Avatar (konversi WebP -> JPEG via sharp agar aman di WhatsApp/Baileys)
+        const avatarUrl = user.avatarLarger || user.avatarMedium || user.avatarThumb || fakeFollData?.avatar;
+        let sentWithAvatar = false;
         if (avatarUrl) {
             try {
-                await Furina.sendMessage(m.chat, {
-                    image: { url: avatarUrl },
-                    caption
-                }, { quoted: m });
-            } catch (mediaError) {
-                if (mediaError.code !== 'EBUSY' && !mediaError.message?.includes('EBUSY')) {
-                    throw mediaError;
+                const imgRes = await axios.get(avatarUrl, {
+                    responseType: 'arraybuffer',
+                    timeout: 15000,
+                    headers: { 'User-Agent': ua, 'Referer': 'https://www.tiktok.com/' }
+                });
+                let imageBuffer = Buffer.from(imgRes.data);
+                if (imageBuffer.length > 0) {
+                    try {
+                        const sharp = require('sharp');
+                        imageBuffer = await sharp(imageBuffer).jpeg({ quality: 90 }).toBuffer();
+                    } catch (convErr) {
+                        console.warn('[TTSTALK] Konversi avatar ke JPEG dilewati:', convErr.message);
+                    }
+                    await Furina.sendMessage(m.chat, {
+                        image: imageBuffer,
+                        caption
+                    }, { quoted: m });
+                    sentWithAvatar = true;
                 }
-                console.warn('ttstalk avatar temp-file cleanup failed:', mediaError.message);
-                await Furina.sendMessage(m.chat, { text: caption }, { quoted: m });
+            } catch (mediaError) {
+                console.warn('[TTSTALK] Gagal mengirim avatar, fallback ke teks:', mediaError.message);
             }
-        } else {
+        }
+
+        if (!sentWithAvatar) {
             await Furina.sendMessage(m.chat, { text: caption }, { quoted: m });
         }
 
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
+
     } catch (error) {
         console.error('Error ttstalk gabungan:', error.response?.data || error.message);
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
         const message = error.code === 'ECONNABORTED'
             ? '⏱️ Server TikTok sedang lambat. Coba lagi sebentar.'
             : '❌ Gagal mengambil data TikTok. Server mungkin sedang membatasi request; coba lagi nanti.';
