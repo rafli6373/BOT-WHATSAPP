@@ -60651,50 +60651,123 @@ thumbnailUrl: global.thumbnail,
          }
      break
 case 'igstalk': {
-    if (!text) return m.reply(`Masukkan username Instagram!\n\n*Contoh:* ${prefix + command} Furina_id`);
+    if (!text) return m.reply(`Masukkan username Instagram!\n\n*Contoh:* ${prefix + command} jokowi`);
     
-    // Menghapus '@' jika user menambahkannya
-    const username = text.replace('@', '');
+    // Bersihkan input jika berupa URL atau diawali '@'
+    const username = text.trim()
+        .replace(/^https?:\/\/(www\.|m\.)?instagram\.com\//i, '')
+        .replace(/^@/, '')
+        .split(/[/?\s]/)[0];
+    if (!username) return m.reply(`Username Instagram tidak valid.\n\n*Contoh:* ${prefix + command} jokowi`);
+
+    await Furina.sendMessage(m.chat, { react: { text: '⏱️', key: m.key } });
 
     try {
-        const axios = require('axios');
-        
-        // 1. Ambil session dan token dari halaman instagram-fake-follower-checker
-        const getSession = await axios.get('https://on4t.com/instagram-fake-follower-checker', {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-                'Upgrade-Insecure-Requests': '1'
+        const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+        // Helper paralel untuk mengambil foto profil & info dasar (OG Instagram -> fallback Threads)
+        const fetchIgProfileMeta = async (uname) => {
+            const meta = { avatarUrl: '', fullName: '', statsSummary: '' };
+            const previewUAs = [
+                'WhatsApp/2.23.20.0 A',
+                'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)'
+            ];
+            for (const pua of previewUAs) {
+                try {
+                    const r = await axios.get(`https://www.instagram.com/${encodeURIComponent(uname)}/`, {
+                        timeout: 12000,
+                        validateStatus: () => true,
+                        headers: { 'User-Agent': pua, 'Accept': 'text/html', 'Accept-Language': 'en-US,en;q=0.9' }
+                    });
+                    if (r.status === 200 && typeof r.data === 'string') {
+                        const $ig = cheerio.load(r.data);
+                        const ogTitle = $ig('meta[property="og:title"]').attr('content') || '';
+                        const ogDesc = $ig('meta[property="og:description"]').attr('content') || '';
+                        const ogImg = $ig('meta[property="og:image"]').attr('content') || '';
+                        if (ogImg && !ogImg.includes('static.cdninstagram.com/rsrc.php')) {
+                            meta.avatarUrl = ogImg;
+                        }
+                        if (ogTitle && ogTitle.toLowerCase().includes(`(@${uname.toLowerCase()})`)) {
+                            meta.fullName = ogTitle.replace(/\s*\(@[^)]+\).*$/i, '').trim();
+                        }
+                        const statMatch = ogDesc.match(/^([\d.,]+[KMB]?\s+Followers[^-]*?Posts)/i);
+                        if (statMatch) meta.statsSummary = statMatch[1].trim();
+                        if (meta.avatarUrl) return meta;
+                    }
+                } catch {}
             }
-        });
+            // Fallback: Threads memakai foto profil akun Meta/Instagram yang sama
+            try {
+                const r = await axios.get(`https://www.threads.com/@${encodeURIComponent(uname)}`, {
+                    timeout: 12000,
+                    validateStatus: () => true,
+                    headers: {
+                        'User-Agent': ua,
+                        'Accept': 'text/html',
+                        'Sec-Fetch-Mode': 'navigate',
+                        'Sec-Fetch-Site': 'none',
+                        'Sec-Fetch-Dest': 'document'
+                    }
+                });
+                if (r.status === 200 && typeof r.data === 'string') {
+                    const $th = cheerio.load(r.data);
+                    const ogTitle = $th('meta[property="og:title"]').attr('content') || '';
+                    const ogImg = $th('meta[property="og:image"]').attr('content') || '';
+                    if (ogTitle.toLowerCase().includes(`(@${uname.toLowerCase()})`) && ogImg && !ogImg.includes('static.cdninstagram.com/rsrc.php')) {
+                        meta.avatarUrl = ogImg;
+                        if (!meta.fullName) meta.fullName = ogTitle.replace(/\s*\(@[^)]+\).*$/i, '').trim();
+                    }
+                }
+            } catch {}
+            return meta;
+        };
+
+        // 1. Ambil session & token on4t bersamaan dengan metadata/foto profil Instagram
+        const [getSession, profileMeta] = await Promise.all([
+            axios.get('https://on4t.com/instagram-fake-follower-checker', {
+                timeout: 20000,
+                headers: {
+                    'User-Agent': ua,
+                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+                    'Upgrade-Insecure-Requests': '1'
+                }
+            }),
+            fetchIgProfileMeta(username)
+        ]);
 
         const cookies = getSession.headers['set-cookie'];
-        if (!cookies) return m.reply('❌ Gagal mendapatkan session (Cookie) dari server on4t.');
+        if (!cookies) {
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+            return m.reply('❌ Gagal mendapatkan session (Cookie) dari server on4t.');
+        }
         
         const cookieString = cookies.map(c => c.split(';')[0]).join('; ');
 
-        const html = getSession.data;
+        const html = String(getSession.data || '');
         const csrfMatch = html.match(/<meta name="csrf-token" content="(.*?)"/i);
-        if (!csrfMatch) return m.reply('❌ Gagal mendapatkan CSRF Token terbaru dari website.');
+        if (!csrfMatch) {
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+            return m.reply('❌ Gagal mendapatkan CSRF Token terbaru dari website.');
+        }
         const csrfToken = csrfMatch[1];
 
         // 2. Eksekusi request API IG Stalk / Fake Follower
         const response = await axios.post('https://on4t.com/instagram-fake-follower-checker', 
             { username: username }, 
             {
+                timeout: 20000,
                 headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                    'User-Agent': ua,
                     'Accept': 'application/json, text/plain, */*',
                     'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
                     'Referer': 'https://on4t.com/instagram-fake-follower-checker',
                     'Content-Type': 'application/json',
                     'Origin': 'https://on4t.com',
                     'Connection': 'keep-alive',
-                    'X-Requested-With': 'XMLHttpRequest', // Wajib agar direply pakai JSON
+                    'X-Requested-With': 'XMLHttpRequest',
                     'Sec-Fetch-Dest': 'empty',
                     'Sec-Fetch-Mode': 'cors',
                     'Sec-Fetch-Site': 'same-origin',
-                    
                     'X-CSRF-TOKEN': csrfToken,
                     'Cookie': cookieString
                 }
@@ -60706,6 +60779,7 @@ case 'igstalk': {
         // Validasi jika JSON success bernilai false / user tidak ditemukan
         if (!data || data.success !== true || !data.report) {
             console.log('--- RESPONSE ON4T (IG STALK) ---', data);
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
             return m.reply('❌ Akun Instagram tidak ditemukan, di-private, atau belum ada postingan.');
         }
 
@@ -60718,34 +60792,66 @@ case 'igstalk': {
             breakdownText = report.breakdown.map(item => `▪️ *${item.label}:* ${item.value} (${item.status})`).join('\n');
         }
 
-        // Susun pesan balasan berdasarkan JSON Response
-        const caption = `*I N S T A G R A M - A U D I T*
-        
-👤 *Username:* ${report.username}
-🆔 *Audit ID:* ${report.audit_id}
-🎯 *Score:* ${report.score}/100
-📝 *Verdict:* ${report.verdict}
+        // Susun pesan balasan berdasarkan JSON Response + info profil
+        let caption = `*I N S T A G R A M - A U D I T*\n\n`;
+        caption += `👤 *Username:* @${report.username}\n`;
+        if (profileMeta.fullName) caption += `📛 *Nama:* ${profileMeta.fullName}\n`;
+        if (profileMeta.statsSummary) caption += `📌 *Ringkasan:* ${profileMeta.statsSummary}\n`;
+        caption += `🆔 *Audit ID:* ${report.audit_id}\n`;
+        caption += `🎯 *Score:* ${report.score}/100\n`;
+        caption += `📝 *Verdict:* ${report.verdict}\n\n`;
 
-*📊 M E T R I C S*
-🔥 *Engagement:* ${metrics.engagement}
-❤️ *Avg Likes:* ${metrics.avg_likes}
-💬 *Avg Comments:* ${metrics.avg_comments}
+        caption += `*📊 M E T R I C S*\n`;
+        caption += `🔥 *Engagement:* ${metrics.engagement}\n`;
+        caption += `❤️ *Avg Likes:* ${metrics.avg_likes}\n`;
+        caption += `💬 *Avg Comments:* ${metrics.avg_comments}\n\n`;
 
-*🤖 A N A L I S I S  F O L L O W E R*
-🟢 *Real Followers:* ${metrics.real_followers}
-🔴 *Fake/Bots:* ${metrics.fake_bots}
-👻 *Ghost Accounts:* ${metrics.ghost_accounts}
+        caption += `*🤖 A N A L I S I S  F O L L O W E R*\n`;
+        caption += `🟢 *Real Followers:* ${metrics.real_followers}\n`;
+        caption += `🔴 *Fake/Bots:* ${metrics.fake_bots}\n`;
+        caption += `👻 *Ghost Accounts:* ${metrics.ghost_accounts}\n\n`;
 
-*🔍 B R E A K D O W N*
-${breakdownText}
+        caption += `*🔍 B R E A K D O W N*\n`;
+        caption += `${breakdownText}\n\n`;
+        caption += `🔗 *Link Profile:* https://instagram.com/${report.username}`;
 
-🔗 *Link Profile:* https://instagram.com/${report.username}`;
+        // 3. Kirim dengan Foto Profil jika tersedia (konversi ke JPEG via sharp)
+        let sentWithAvatar = false;
+        if (profileMeta.avatarUrl) {
+            try {
+                const imgRes = await axios.get(profileMeta.avatarUrl, {
+                    responseType: 'arraybuffer',
+                    timeout: 15000,
+                    headers: { 'User-Agent': ua, 'Referer': 'https://www.instagram.com/' }
+                });
+                let imageBuffer = Buffer.from(imgRes.data);
+                if (imageBuffer.length > 0) {
+                    try {
+                        const sharp = require('sharp');
+                        imageBuffer = await sharp(imageBuffer).jpeg({ quality: 90 }).toBuffer();
+                    } catch (convErr) {
+                        console.warn('[IGSTALK] Konversi foto profil dilewati:', convErr.message);
+                    }
+                    await Furina.sendMessage(m.chat, {
+                        image: imageBuffer,
+                        caption
+                    }, { quoted: m });
+                    sentWithAvatar = true;
+                }
+            } catch (mediaError) {
+                console.warn('[IGSTALK] Gagal mengirim foto profil, fallback ke teks:', mediaError.message);
+            }
+        }
 
-        // Karena tidak ada URL foto profil dari API, kita kirim berupa teks biasa
-        await m.reply(caption);
+        if (!sentWithAvatar) {
+            await m.reply(caption);
+        }
+
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
 
     } catch (error) {
         console.error('Error igstalk:', error?.response?.data || error.message);
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
         m.reply('❌ Terjadi kesalahan saat memproses data. Web mungkin sedang gangguan atau memblokir request.');
     }
     break;
