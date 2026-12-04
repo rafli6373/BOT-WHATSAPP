@@ -31670,6 +31670,7 @@ case 'allmenu': {
 ┣━━〔 ✨ *NEW FEATURE\` 」─✦
 │⦿ 〔 _${prefix}an1            
 │⦿ 〔 _${prefix}apkvision
+│⦿ 〔 _${prefix}threadsstalk
 │⦿ 〔 _${prefix}upsw
 │⦿ 〔 _${prefix}spch           
 │⦿ 〔 _${prefix}fakedev
@@ -31870,6 +31871,7 @@ case 'allmenu': {
 ◤─「 \`STALKER\` 」─✦
 │⦿ 〔 _${prefix}igstalk
 │⦿ 〔 _${prefix}ttstalk
+│⦿ 〔 _${prefix}threadsstalk
 │⦿ 〔 _${prefix}ffstalk
 │⦿ 〔 _${prefix}mlstalk
 │⦿ 〔 _${prefix}npmstalk
@@ -60927,6 +60929,202 @@ case 'tikttokstalk': {
         const message = error.code === 'ECONNABORTED'
             ? '⏱️ Server TikTok sedang lambat. Coba lagi sebentar.'
             : '❌ Gagal mengambil data TikTok. Server mungkin sedang membatasi request; coba lagi nanti.';
+        await m.reply(message);
+    }
+    break;
+}
+case 'threadsstalk':
+case 'threadstalk':
+case 'thstalk': {
+    if (!text) return m.reply(`Masukkan username atau link profil Threads!\n\n*Contoh:* ${prefix + command} zuck`);
+
+    const username = text.trim()
+        .replace(/^https?:\/\/(www\.)?threads\.(com|net)\/@/i, '')
+        .replace(/^@/, '')
+        .split(/[/?\s]/)[0];
+    if (!username) return m.reply(`Username Threads tidak valid.\n\n*Contoh:* ${prefix + command} zuck`);
+
+    await Furina.sendMessage(m.chat, { react: { text: '⏱️', key: m.key } });
+
+    try {
+        const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        const reqHeaders = {
+            'User-Agent': ua,
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'none',
+            'Sec-Fetch-Dest': 'document'
+        };
+
+        const findThreadsUser = (obj, target, depth = 0) => {
+            if (!obj || typeof obj !== 'object' || depth > 14) return null;
+            if (Array.isArray(obj)) {
+                for (const item of obj) {
+                    const found = findThreadsUser(item, target, depth + 1);
+                    if (found) return found;
+                }
+                return null;
+            }
+            if (
+                typeof obj.username === 'string' &&
+                obj.username.toLowerCase() === target.toLowerCase() &&
+                ('follower_count' in obj || 'biography' in obj || 'full_name' in obj || 'hd_profile_pic_versions' in obj)
+            ) {
+                return obj;
+            }
+            for (const val of Object.values(obj)) {
+                if (val && typeof val === 'object') {
+                    const found = findThreadsUser(val, target, depth + 1);
+                    if (found) return found;
+                }
+            }
+            return null;
+        };
+
+        let html = '';
+        let lastErr = null;
+        for (const host of ['https://www.threads.com', 'https://www.threads.net']) {
+            try {
+                const res = await axios.get(`${host}/@${encodeURIComponent(username)}`, {
+                    timeout: 20000,
+                    maxRedirects: 5,
+                    validateStatus: () => true,
+                    headers: reqHeaders
+                });
+                if (res.status === 200 && typeof res.data === 'string' && res.data.length > 5000) {
+                    html = res.data;
+                    break;
+                }
+            } catch (e) {
+                lastErr = e;
+            }
+        }
+
+        if (!html) {
+            throw lastErr || new Error('Gagal terhubung ke server Threads.');
+        }
+
+        const $ = cheerio.load(html);
+        const ogTitle = $('meta[property="og:title"]').attr('content') || '';
+        const ogDesc = $('meta[property="og:description"]').attr('content') || '';
+        const ogImg = $('meta[property="og:image"]').attr('content') || '';
+
+        let userObj = null;
+        const lowerNeedle = `"${username.toLowerCase()}"`;
+        $('script[type="application/json"]').each((_, el) => {
+            if (userObj) return;
+            const raw = $(el).html();
+            if (!raw || !raw.toLowerCase().includes(lowerNeedle)) return;
+            try {
+                const parsed = JSON.parse(raw);
+                const found = findThreadsUser(parsed, username);
+                if (found) userObj = found;
+            } catch {}
+        });
+
+        const ogHasProfile = ogTitle.toLowerCase().includes(`(@${username.toLowerCase()})`);
+        if (!userObj && !ogHasProfile) {
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+            return m.reply(`❌ Akun Threads *@${username}* tidak ditemukan.`);
+        }
+
+        const formatCount = value => {
+            if (value === null || value === undefined || value === '') return '-';
+            const count = Number(value);
+            return Number.isFinite(count) ? count.toLocaleString('id-ID') : String(value);
+        };
+
+        const profileUsername = userObj?.username || username;
+        const fullName = userObj?.full_name || ogTitle.replace(/\s*\(@[^)]+\).*$/i, '').trim() || '-';
+        const userId = userObj?.pk || userObj?.id || '-';
+        const isVerified = userObj ? (userObj.is_verified ? 'Ya' : 'Tidak') : '-';
+        const isPrivate = userObj ? ((userObj.text_post_app_is_private || userObj.is_private) ? 'Ya' : 'Tidak') : '-';
+
+        const ogFollowerMatch = ogDesc.match(/([\d.,]+[KMB]?)\s+Followers?/i);
+        const ogThreadsMatch = ogDesc.match(/([\d.,]+[KMB]?)\s+Threads?/i);
+        const followersText = userObj?.follower_count !== undefined
+            ? formatCount(userObj.follower_count)
+            : (ogFollowerMatch?.[1] || '-');
+        const threadsCountText = ogThreadsMatch?.[1] || '-';
+
+        let bio = (userObj?.biography || '').trim();
+        if (!bio && ogDesc) {
+            const cleanedDesc = ogDesc
+                .replace(/^.*?Threads?\s*•\s*/i, '')
+                .replace(/\.?\s*See the latest conversations with @[^.]+\.?$/i, '')
+                .trim();
+            if (cleanedDesc && !/^\d/.test(cleanedDesc)) bio = cleanedDesc;
+        }
+
+        const bioLinks = Array.isArray(userObj?.bio_links)
+            ? userObj.bio_links.map(l => l?.url).filter(Boolean)
+            : [];
+
+        let caption = `*T H R E A D S - S T A L K E R*\n\n`;
+        caption += `👤 *Username:* @${profileUsername}\n`;
+        caption += `📛 *Nama:* ${fullName}\n`;
+        caption += `🆔 *ID:* ${userId}\n`;
+        caption += `📝 *Bio:* ${bio || 'Tidak ada bio'}\n`;
+        if (bioLinks.length) {
+            caption += `🌐 *Bio Link:* ${bioLinks.join(', ')}\n`;
+        }
+        caption += `✅ *Verified:* ${isVerified}\n`;
+        caption += `🔒 *Private Acc:* ${isPrivate}\n\n`;
+
+        caption += `*📊 S T A T I S T I K*\n`;
+        caption += `👥 *Followers:* ${followersText}\n`;
+        caption += `🧵 *Threads:* ${threadsCountText}\n\n`;
+        caption += `🔗 *Link Profile:* https://www.threads.com/@${profileUsername}`;
+
+        // Pilih foto profil resolusi tertinggi
+        let avatarUrl = '';
+        if (Array.isArray(userObj?.hd_profile_pic_versions) && userObj.hd_profile_pic_versions.length) {
+            const sortedPics = [...userObj.hd_profile_pic_versions].sort((a, b) => (b.width || 0) - (a.width || 0));
+            avatarUrl = sortedPics[0]?.url || '';
+        }
+        if (!avatarUrl) {
+            avatarUrl = userObj?.profile_pic_url || (!ogImg.includes('static.cdninstagram.com/rsrc.php') ? ogImg : '');
+        }
+
+        let sentWithAvatar = false;
+        if (avatarUrl) {
+            try {
+                const imgRes = await axios.get(avatarUrl, {
+                    responseType: 'arraybuffer',
+                    timeout: 15000,
+                    headers: { 'User-Agent': ua, 'Referer': 'https://www.threads.com/' }
+                });
+                let imageBuffer = Buffer.from(imgRes.data);
+                if (imageBuffer.length > 0) {
+                    try {
+                        const sharp = require('sharp');
+                        imageBuffer = await sharp(imageBuffer).jpeg({ quality: 90 }).toBuffer();
+                    } catch (convErr) {
+                        console.warn('[THREADSSTALK] Konversi avatar dilewati:', convErr.message);
+                    }
+                    await Furina.sendMessage(m.chat, {
+                        image: imageBuffer,
+                        caption
+                    }, { quoted: m });
+                    sentWithAvatar = true;
+                }
+            } catch (mediaError) {
+                console.warn('[THREADSSTALK] Gagal mengirim avatar, fallback ke teks:', mediaError.message);
+            }
+        }
+
+        if (!sentWithAvatar) {
+            await Furina.sendMessage(m.chat, { text: caption }, { quoted: m });
+        }
+
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
+    } catch (error) {
+        console.error('[THREADSSTALK ERROR]', error.response?.status || error.message);
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+        const message = error.code === 'ECONNABORTED'
+            ? '⏱️ Server Threads sedang lambat. Coba lagi sebentar.'
+            : '❌ Gagal mengambil data Threads. Coba lagi nanti.';
         await m.reply(message);
     }
     break;
