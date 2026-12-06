@@ -146,6 +146,33 @@ async function DinzID() {
 	const sessionPath = path.join(__dirname, sessionName)
 	const {  saveCreds, state } = await useMultiFileAuthState(sessionPath)
 	const msgRetryCounterCache = new NodeCache()
+	const sentMessages = new Map()
+	const MAX_SENT_MESSAGES = 1000
+	const cacheSentMessage = (id, message) => {
+		if (!id || !message) return
+		sentMessages.set(id, message)
+		if (sentMessages.size > MAX_SENT_MESSAGES) {
+			const oldest = sentMessages.keys().next().value
+			if (oldest !== undefined) sentMessages.delete(oldest)
+		}
+	}
+	const lookupMessageByKey = async (key) => {
+		if (key?.id && sentMessages.has(key.id)) {
+			return sentMessages.get(key.id)
+		}
+		if (store && key?.id) {
+			if (key.remoteJid) {
+				const msg = await store.loadMessage(key.remoteJid, key.id)
+				if (msg?.message) return msg.message
+			}
+			// Fallback cari lintas JID (jika retry receipt pakai @lid sementara pesan tersimpan di @s.whatsapp.net)
+			for (const list of Object.values(store.messages || {})) {
+				const found = list?.get?.(key.id)
+				if (found?.message) return found.message
+			}
+		}
+		return undefined
+	}
     	const Furina = makeWASocket({
         logger: pino({ level: 'silent' }),
         printQRInTerminal: !pairingCode,
@@ -184,28 +211,42 @@ async function DinzID() {
         syncFullHistory: false, // Matikan syncFullHistory agar hemat RAM & CPU di Pterodactyl
         markOnlineOnConnect: true,
         getMessage: async (key) => {
-            if (store) {
-                const msg = await store.loadMessage(key.remoteJid, key.id);
-                return msg?.message || undefined;
-            }
-            return proto.Message.fromObject({});
+            return await lookupMessageByKey(key)
         },
         msgRetryCounterCache, // Resolve waiting messages
-        defaultQueryTimeoutMs: undefined,
+        defaultQueryTimeoutMs: 60000,
     })
     Furina.ev.on('creds.update', saveCreds)
 
     const { randomBytes } = require('crypto')
-    const _sendMessage = Furina.sendMessage
+    const _sendMessage = Furina.sendMessage.bind(Furina)
     Furina.sendMessage = async (jid, content, options = {}) => {
-        if (!options.messageId) {
-             options.messageId = randomBytes(16).toString('hex').toUpperCase()
+        const opts = { ...options }
+        if (!opts.messageId) {
+             opts.messageId = randomBytes(16).toString('hex').toUpperCase()
         }
-        if (content.text) {
-            options.userAgent = "WhatsApp/2.23.13.76 A" 
+        if (content && content.text && !opts.userAgent) {
+            opts.userAgent = "WhatsApp/2.23.13.76 A" 
         }
 
-        return await _sendMessage(jid, content, options)
+        const sent = await _sendMessage(jid, content, opts)
+        if (sent?.key?.id && sent?.message) {
+            cacheSentMessage(sent.key.id, sent.message)
+        }
+        return sent
+    }
+    const _relayMessage = Furina.relayMessage.bind(Furina)
+    Furina.relayMessage = async (jid, message, options = {}) => {
+        const opts = { ...options }
+        if (!opts.messageId) {
+            opts.messageId = randomBytes(16).toString('hex').toUpperCase()
+        }
+        cacheSentMessage(opts.messageId, message)
+        const result = await _relayMessage(jid, message, opts)
+        if (result?.key?.id && result?.message) {
+            cacheSentMessage(result.key.id, result.message)
+        }
+        return result
     }
     // =================================================
     if (!Furina.authState.creds.registered) {
@@ -351,33 +392,32 @@ if (Furina.ev && typeof Furina.ev.setMaxListeners === 'function') {
 }
 Furina.ev.on('messages.upsert', async chatUpdate => {
         try {
-            const kay = chatUpdate.messages?.[0]
-            if (!kay) return
-            if (!kay.message) return
-            kay.message = (Object.keys(kay.message)[0] === 'ephemeralMessage') ? kay.message.ephemeralMessage.message : kay.message
-            const remoteJid = kay.key?.remoteJid
-            if (remoteJid === 'status@broadcast') {
-                await Furina.readMessages([kay.key])
-                return
+            const messages = Array.isArray(chatUpdate?.messages) ? chatUpdate.messages : []
+            for (const kay of messages) {
+                if (!kay || !kay.message) continue
+                const remoteJid = kay.key?.remoteJid
+                if (remoteJid === 'status@broadcast') {
+                    await Furina.readMessages([kay.key])
+                    continue
+                }
+                if (kay.key?.remoteJidAlt && remoteJid &&
+                    kay.key.remoteJidAlt.endsWith('@lid') && remoteJid.endsWith('@s.whatsapp.net')) {
+                    Furina.lidMap?.set(Furina.decodeJid(kay.key.remoteJidAlt), Furina.decodeJid(remoteJid))
+                }
+                if (kay.key?.fromMe) continue
+                if (!Furina.public && !kay.key.fromMe && chatUpdate.type === 'notify') continue
+                if (kay.key.id && kay.key.id.startsWith('903D') && kay.key.id.length === 14) continue
+                const m = smsg(Furina, kay, store)
+                if (!m || !m.chat || !m.mtype) continue
+                if (m.mtype === 'protocolMessage' || m.mtype === 'senderKeyDistributionMessage') continue
+                await require('./Furina')(Furina, m, { ...chatUpdate, messages: [kay] }, store)
             }
-            if (kay.key?.fromMe) return
-            if (!Furina.public && !kay.key.fromMe && chatUpdate.type === 'notify') return
-            if (kay.key.id.startsWith('903D') && kay.key.id.length === 14) return
-            const sender = kay.key?.participant || remoteJid || 'unknown'
-            const messageType = Object.keys(kay.message)[0] || 'unknown'
-            const senderName = kay.pushName || sender.split('@')[0]
-            const m = smsg(Furina, kay, store)
-            await require('./Furina')(Furina, m, chatUpdate, store)
         } catch (err) {
             console.error('[MESSAGE ERROR]', err)
         }
     })
     async function getMessage(key) {
-        if (store) {
-            const msg = await store.loadMessage(key.remoteJid, key.id);
-            return msg?.message || undefined;
-        }
-        return proto.Message.fromObject({});
+        return await lookupMessageByKey(key)
     }
     Furina.ev.on('messages.update', async chatUpdate => {
         try {
@@ -438,12 +478,27 @@ return decode.user && decode.server && decode.user + '@' + decode.server || jid
 } else return jid
 }
 
-Furina.ev.on('contacts.update', update => {
-for (let contact of update) {
-let id = Furina.decodeJid(contact.id)
-if (store && store.contacts) store.contacts[id] = { id, name: contact.notify }
-}
+Furina.lidMap = new Map()
+Furina.findJidByLid = (lid) => Furina.lidMap.get(lid) || null
+
+Furina.ev.on('chats.phoneNumberShare', ({ lid, jid }) => {
+    if (lid && jid) {
+        Furina.lidMap.set(Furina.decodeJid(lid), Furina.decodeJid(jid))
+    }
 })
+
+const recordMainContacts = (contacts = []) => {
+    for (let contact of contacts) {
+        if (!contact) continue
+        let id = Furina.decodeJid(contact.id)
+        if (contact.lid && id && id.endsWith('@s.whatsapp.net')) {
+            Furina.lidMap.set(Furina.decodeJid(contact.lid), id)
+        }
+        if (store && store.contacts && id) store.contacts[id] = { id, name: contact.notify || contact.name || store.contacts[id]?.name }
+    }
+}
+Furina.ev.on('contacts.update', recordMainContacts)
+Furina.ev.on('contacts.upsert', recordMainContacts)
 
 Furina.ev.on('groups.update', async (update) => {
     try {
