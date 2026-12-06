@@ -658,11 +658,11 @@ try {
  startAutoGempa(Furina)
   
         const { type, quotedMsg, mentioned, now, fromMe } = m
-        const rawBody = (m.mtype === 'conversation') ? m.message.conversation : (m.mtype == 'imageMessage') ? m.message.imageMessage.caption : (m.mtype == 'videoMessage') ? m.message.videoMessage.caption : (m.mtype == 'extendedTextMessage') ? m.message.extendedTextMessage.text : (m.mtype == 'buttonsResponseMessage') ? m.message.buttonsResponseMessage.selectedButtonId : (m.mtype == 'listResponseMessage') ? m.message.listResponseMessage.singleSelectReply.selectedRowId : (m.mtype == 'templateButtonReplyMessage') ? m.message.templateButtonReplyMessage.selectedId : (m.mtype == 'messageContextInfo') ? (m.message.buttonsResponseMessage?.selectedButtonId || m.message.listResponseMessage?.singleSelectReply.selectedRowId || m.text) : `.`
+        const rawBody = (m.mtype === 'conversation') ? m.message.conversation : (m.mtype == 'imageMessage') ? m.message.imageMessage.caption : (m.mtype == 'videoMessage') ? m.message.videoMessage.caption : (m.mtype == 'documentMessage') ? m.message.documentMessage.caption : (m.mtype == 'extendedTextMessage') ? m.message.extendedTextMessage.text : (m.mtype == 'buttonsResponseMessage') ? m.message.buttonsResponseMessage.selectedButtonId : (m.mtype == 'listResponseMessage') ? m.message.listResponseMessage.singleSelectReply.selectedRowId : (m.mtype == 'templateButtonReplyMessage') ? m.message.templateButtonReplyMessage.selectedId : (m.mtype == 'messageContextInfo') ? (m.message.buttonsResponseMessage?.selectedButtonId || m.message.listResponseMessage?.singleSelectReply.selectedRowId || m.text) : (m.body || `.`)
         const body = typeof rawBody === 'string' ? rawBody : ''
-const bady = (m.mtype === 'conversation') ? m.message.conversation : (m.mtype == 'imageMessage') ? m.message.imageMessage.caption : (m.mtype == 'videoMessage') ? m.message.videoMessage.caption : (m.mtype == 'extendedTextMessage') ? m.message.extendedTextMessage.text : (m.mtype == 'buttonsResponseMessage') ? m.message.buttonsResponseMessage.selectedButtonId : (m.mtype == 'listResponseMessage') ? m.message.listResponseMessage.singleSelectReply.selectedRowId : (m.mtype == 'templateButtonReplyMessage') ? m.message.templateButtonReplyMessage.selectedId : (m.mtype == 'interactiveResponseMessage') ? appenTextMessage(JSON.parse(m.msg.nativeFlowResponseMessage.paramsJson).id, chatUpdate) : (m.mtype == 'templateButtonReplyMessage') ? appenTextMessage(m.msg.selectedId, chatUpdate) : (m.mtype === 'messageContextInfo') ? (m.message.buttonsResponseMessage?.selectedButtonId || m.message.listResponseMessage?.singleSelectReply.selectedRowId || m.text) : ' '
+const bady = (m.mtype === 'conversation') ? m.message.conversation : (m.mtype == 'imageMessage') ? m.message.imageMessage.caption : (m.mtype == 'videoMessage') ? m.message.videoMessage.caption : (m.mtype == 'extendedTextMessage') ? m.message.extendedTextMessage.text : (m.mtype == 'buttonsResponseMessage') ? m.message.buttonsResponseMessage.selectedButtonId : (m.mtype == 'listResponseMessage') ? m.message.listResponseMessage.singleSelectReply.selectedRowId : (m.mtype == 'templateButtonReplyMessage') ? m.message.templateButtonReplyMessage.selectedId : (m.mtype == 'interactiveResponseMessage') ? appenTextMessage(JSON.parse(m.msg.nativeFlowResponseMessage.paramsJson).id, chatUpdate) : (m.mtype == 'templateButtonReplyMessage') ? appenTextMessage(m.msg.selectedId, chatUpdate) : (m.mtype === 'messageContextInfo') ? (m.message.buttonsResponseMessage?.selectedButtonId || m.message.listResponseMessage?.singleSelectReply.selectedRowId || m.text) : (m.body || ' ')
 
-let budy = m.message.conversation || (m.message.extendedTextMessage && m.message.extendedTextMessage.text) || ''
+let budy = m.message.conversation || (m.message.extendedTextMessage && m.message.extendedTextMessage.text) || m.body || ''
 const prefix = '.'
 const isSewa = checkSewaGroup(m.chat, sewa)
 
@@ -791,7 +791,7 @@ Furina.ev.emit('messages.upsert', msg)
                 '╚════════════════════════════╝'
             ].join('\n')
             console.log(box)
-        } else if (!isNewsletterMessage && !m.isGroup && !m.key?.fromMe) {
+        } else if (!isNewsletterMessage && !m.isGroup && (!m.key?.fromMe || (Furina.isJadibot && isCmd))) {
             const rawLogText = (
                 m.message?.conversation ||
                 m.message?.extendedTextMessage?.text ||
@@ -868,6 +868,8 @@ try {
 
         if (m.isGroup && m.sender.endsWith("@lid")) {
             m.sender = participants.find(p => p.lid === m.sender)?.jid || m.sender;
+        } else if (!m.isGroup && m.sender.endsWith("@lid")) {
+            m.sender = m.key?.senderPn || (Furina.findJidByLid ? Furina.findJidByLid(m.sender) : null) || m.sender;
         }
         const groupAdmins = m.isGroup ? participants.filter((v) => v.admin !== null).map((i) => i.jid || i.id) : [];
         const groupOwner = m.isGroup ? (groupMetadata.owner || '') : ''
@@ -3537,7 +3539,7 @@ try {
 }
 }
 //=================================================================
-if (!m.isGroup && !DinzTheCreator && db.settings[botNumber].onlygrub ) {
+if (!m.isGroup && !DinzTheCreator && !(Furina.isJadibot && m.key.fromMe) && db.settings[botNumber].onlygrub ) {
         	if (command){
             return;
             }
@@ -4061,7 +4063,7 @@ async function igstalk(Username) {
 }
 
 async function replyprem(teks) {
-    reply(`Fitur ini untuk pengguna premium, hubungi pemilik untuk menjadi pengguna premium`)
+    return reply(`Fitur ini untuk pengguna premium, hubungi pemilik untuk menjadi pengguna premium`)
 }
 async function replyreseller(teks) {
     reply(`Fitur ini untuk pengguna reseller, hubungi pemilik untuk menjadi pengguna reseller`)
@@ -4154,7 +4156,7 @@ Furina.sendMessage(m.chat, {
 }
 //=========================================\\
         // Grup Only
-        if (!m.isGroup && !DinzTheCreator && db.settings[botNumber].onlygrub ) {
+        if (!m.isGroup && !DinzTheCreator && !(Furina.isJadibot && m.key.fromMe) && db.settings[botNumber].onlygrub ) {
         	if (isCmd){
             return;
             }
@@ -4190,7 +4192,7 @@ if (db.settings[botNumber].whitelistMode) {
     if (m.isGroup && !whitelist.includes(m.chat) && !DinzTheCreator) {
         return
     }
-    if (!m.isGroup && !DinzTheCreator) {
+    if (!m.isGroup && !DinzTheCreator && !(Furina.isJadibot && m.key.fromMe)) {
         return
     }
 }
@@ -5725,7 +5727,7 @@ if (!m.key.fromMe && budy.startsWith(prefix)) {
 
         try {
             let media = await prepareWAMessageMedia({
-                image: { url: 'https://x.xcute.workers.dev/f/images/b5a115de126d.jpg' },
+                image: fs.readFileSync('./data/image/Furina1.png'),
             }, { upload: Furina.waUploadToServer });
 
             const msg = generateWAMessageFromContent(m.chat, {
@@ -5759,7 +5761,7 @@ if (!m.key.fromMe && budy.startsWith(prefix)) {
             return await Furina.relayMessage(m.chat, msg.message, { messageId: msg.key.id });
         } catch (err) {
             console.error("Gagal mengirim middleware registrasi:", err);
-            return replyFurina("Sistem sedang sibuk, b-baka! Coba ketik daftar secara manual.");
+            return replyFurina(bodyText);
         }
     }
 }
@@ -6210,7 +6212,7 @@ if (typeof global.db.data.settings[botNumber].antispam === 'undefined') {
 
 const isAntiSpamActive = global.db.data.settings[botNumber].antispam;
 
-if (isAntiSpamActive && m.text && m.text.startsWith(prefix) && !m.isOwner && !DinzTheCreator) {
+if (isAntiSpamActive && m.text && m.text.startsWith(prefix) && !m.isOwner && !DinzTheCreator && !(Furina.isJadibot && m.key.fromMe)) {
     const currentTime = Date.now();
     const sender = m.sender;
 
@@ -31263,7 +31265,7 @@ case 'restart': {
 if (!DinzTheCreator) return replytolak(mess.only.owner)
 await replyFurina(`⏳ Menarik update terbaru dari GitHub & me-restart *${global.botname}*...`)
 try {
-    const out = execSync('git fetch origin main && git checkout origin/main -- Furina.js supervisor.js index.js lib/ scrape/ fitur/', { encoding: 'utf8', timeout: 30000 })
+    const out = execSync('git fetch origin main && git checkout origin/main -- Furina.js supervisor.js index.js lib/ scrape/ fitur/ patches/', { encoding: 'utf8', timeout: 30000 })
     await replyFurina(`✅ *Update & Restart Berhasil!*\n${out ? out.trim() : 'Semua file kode sudah versi terbaru.'}`)
 } catch (e) {
     await replyFurina(`⚠️ Restarting (${e.message.split('\n')[0]})`)

@@ -1,3 +1,4 @@
+require('./lib/patchBaileys')
 require('./settings')
 const { modul } = require('./module');
 const moment = require('moment-timezone');
