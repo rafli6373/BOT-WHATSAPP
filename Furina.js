@@ -61241,11 +61241,26 @@ case 'fb':
 case 'fbdl':
 case 'facebook':
 case 'facebookvid': {
-  if (!text) {
+  const fbUrlCandidates = [
+    text,
+    m.quoted?.text,
+    m.quoted?.caption,
+    m.quoted?.body,
+    m.quoted?.conversation,
+    m.quoted?.contentText
+  ].filter(value => typeof value === 'string' && value.trim());
+  const fbUrlText = fbUrlCandidates.join(' ');
+  const fbUrlMatch = fbUrlText.match(/(?:https?:\/\/)?(?:www\.|m\.|web\.)?(?:facebook\.com|fb\.watch|fb\.gg)\/?[^\s<>]+/i);
+  let fbUrl = fbUrlMatch
+    ? fbUrlMatch[0].replace(/[),.;!?\]]+$/g, '')
+    : '';
+  if (!/^https?:\/\//i.test(fbUrl)) fbUrl = fbUrl ? `https://${fbUrl}` : '';
+
+  if (!fbUrl) {
     Furina.sendMessage(m.chat, { react: { text: '🙄', key: m.key } });
     return replyFurina(`Silakan kirimkan tautan video Facebook\n\nCONTOH :\n*${prefix + command}* https://fb.watch/pLLTM4AFrO/?mibextid=Nif5oz`);
   }
-  if (!text.includes('facebook.com') && !text.includes('fb.watch') && !text.includes('fb.gg')) {
+  if (!fbUrl.includes('facebook.com') && !fbUrl.includes('fb.watch') && !fbUrl.includes('fb.gg')) {
     Furina.sendMessage(m.chat, { react: { text: '🙄', key: m.key } });
     return replyFurina(`Itu bukan link Facebook yang bener, baka! 💢 Coba dicek lagi!`);
   }
@@ -61304,7 +61319,7 @@ case 'facebookvid': {
       });
     };
 
-    const hasilny = await getFBInfo(text);
+    const hasilny = await getFBInfo(fbUrl);
 
     // Potong limit user jika berhasil
     global.db.users[m.sender].limit -= biaya;
