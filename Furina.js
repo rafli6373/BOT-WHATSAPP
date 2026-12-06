@@ -858,16 +858,20 @@ try {
         const isQuotedContact = type === 'extendedTextMessage' && content.includes('contactMessage')
         const isQuotedDocument = type === 'extendedTextMessage' && content.includes('documentMessage')
 
-        const groupMetadata = m.isGroup ? await Furina.groupMetadata(m.chat).catch(e => {}) : ''
-        const groupName = m.isGroup ? groupMetadata.subject : ''
-        const participants = m.isGroup ? await groupMetadata.participants : ''
+        const groupMetadata = m.isGroup
+            ? (await Furina.groupMetadata(m.chat).catch(() => null) || {})
+            : {}
+        const groupName = m.isGroup ? (groupMetadata.subject || '') : ''
+        const participants = m.isGroup && Array.isArray(groupMetadata.participants)
+            ? groupMetadata.participants
+            : []
 
         if (m.isGroup && m.sender.endsWith("@lid")) {
             m.sender = participants.find(p => p.lid === m.sender)?.jid || m.sender;
         }
         const groupAdmins = m.isGroup ? participants.filter((v) => v.admin !== null).map((i) => i.jid || i.id) : [];
-        const groupOwner = m.isGroup ? groupMetadata.owner : ''
-        const groupMembers = m.isGroup ? groupMetadata.participants : ''
+        const groupOwner = m.isGroup ? (groupMetadata.owner || '') : ''
+        const groupMembers = participants
     	const isBotAdmins = m.isGroup ? groupAdmins.includes(botNumber) : false
         const isGroupAdmins = m.isGroup ? groupAdmins.includes(m.sender) : false
     	const isAdmins = m.isGroup ? groupAdmins.includes(m.sender) : false
