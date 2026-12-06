@@ -2101,12 +2101,14 @@ async function requestFurinaAI(text) {
     return answer;
 }
 
+const META_AI_MODEL = 'muse-wonder-1.0';
+
 async function requestMetaAI(input) {
     const apiKey = process.env['META_API-KEY']?.trim();
     if (!apiKey) throw new Error('META_API-KEY belum dikonfigurasi.');
 
     const response = await axios.post('https://api.meta.ai/v1/responses', {
-        model: 'muse-spark-1.3',
+        model: META_AI_MODEL,
         input,
         stream: true,
         temperature: 1,
@@ -24200,7 +24202,7 @@ case 'gpt': {
 
     try {
         const start = Date.now();
-        const model = 'muse-spark-1.3';
+        const model = META_AI_MODEL;
         const userSession = global.metaAISessions[m.sender] || (global.metaAISessions[m.sender] = { messages: [] });
         const input = [
             { role: 'system', content: 'Kamu adalah asisten AI yang membantu, jelas, dan menjawab dalam bahasa yang digunakan pengguna.' },
