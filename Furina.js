@@ -55,6 +55,7 @@ const {
   installSoundStickerCodec,
   hasAudioStream,
   audioToOpus,
+  videoToAnimatedWebp512,
   imageToStaticWebp512,
   imageToAnimatedWebp512,
   videoToSoundStickerAssets,
@@ -57975,12 +57976,12 @@ case 'sticker': {
 
     if (!mime && !selfMime) {
         return replyFurina(
-            `Kirim atau balas gambar/video dengan caption *${prefix + command}*.\n\n` +
+            `Kirim atau balas gambar/GIF/video dengan caption *${prefix + command}*.\n\n` +
             `✨ *Fitur Tambahan:*\n` +
             `• Video bersuara otomatis jadi *Stiker Suara* (ketik *${prefix + command} bisu* untuk tanpa suara)\n` +
-            `• Balas gambar/stiker + *${prefix + command} suara <teks>* untuk stiker suara TTS\n` +
-            `• Kirim gambar dengan caption *${prefix + command}* sambil balas VN/audio\n` +
-            `• Durasi video maksimal 15 detik.`
+            `• Balas gambar/GIF/stiker + *${prefix + command} suara <teks>* untuk stiker suara TTS\n` +
+            `• Kirim gambar/GIF dengan caption *${prefix + command}* sambil balas VN/audio\n` +
+            `• Durasi GIF/video maksimal 15 detik.`
         )
     }
 
@@ -58006,16 +58007,19 @@ case 'sticker': {
 
         const stickerPack = global.packname || 'Furina'
         const stickerAuthor = global.author || 'Furina Bot'
+        const buildVisualSticker = (buf, mediaMime) => /video|gif/i.test(mediaMime || '')
+            ? videoToAnimatedWebp512(buf, { maxSeconds: 6, packname: stickerPack, author: stickerAuthor })
+            : imageToAnimatedWebp512(buf, { motion: 'float', packname: stickerPack, author: stickerAuthor })
 
-        // Mode gabungan 1: Kirim gambar dengan caption .s sambil membalas audio/VN -> Stiker Suara
-        if (/image|webp/i.test(selfMime) && /audio/i.test(qMime)) {
+        // Mode gabungan 1: Kirim gambar/GIF/video dengan caption .s sambil membalas audio/VN -> Stiker Suara
+        if (/image|webp|video/i.test(selfMime) && /audio/i.test(qMime)) {
             await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {})
-            const [imgBuf, audBuf] = await Promise.all([
+            const [visBuf, audBuf] = await Promise.all([
                 downloadMediaFrom(m),
                 downloadMediaFrom(m.quoted)
             ])
             const [stickerBuf, audioRes] = await Promise.all([
-                imageToAnimatedWebp512(imgBuf, { motion: 'float', packname: stickerPack, author: stickerAuthor }),
+                buildVisualSticker(visBuf, selfMime),
                 audioToOpus(audBuf, { maxSeconds: 10, inputExt: 'ogg' })
             ])
             await sendSoundSticker(Furina, m.chat, {
@@ -58029,9 +58033,9 @@ case 'sticker': {
             break
         }
 
-        // Mode gabungan 2: Gambar / stiker + ".s suara <teks>" atau ".s sound <teks>" -> Stiker Suara TTS
+        // Mode gabungan 2: Gambar / GIF / video / stiker + ".s suara <teks>" atau ".s sound <teks>" -> Stiker Suara TTS
         const soundTextMatch = argRaw.match(/^(?:suara|sound)\s+(.+)$/is)
-        if (soundTextMatch && /image|webp/i.test(mime)) {
+        if (soundTextMatch && /image|webp|video/i.test(mime)) {
             let ttsInput = soundTextMatch[1].trim()
             let lang = 'id'
             const langMatch = ttsInput.match(/^\[([a-zA-Z-]{2,5})\]\s*(.+)$/s)
@@ -58040,9 +58044,9 @@ case 'sticker': {
                 ttsInput = langMatch[2].trim()
             }
             await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {})
-            const imgBuf = await downloadMediaFrom(quoted)
+            const visBuf = await downloadMediaFrom(quoted)
             const [stickerBuf, audioRes] = await Promise.all([
-                imageToAnimatedWebp512(imgBuf, { motion: 'float', packname: stickerPack, author: stickerAuthor }),
+                buildVisualSticker(visBuf, mime),
                 textToOpusAudio(ttsInput, { lang, maxSeconds: 10 })
             ])
             await sendSoundSticker(Furina, m.chat, {
@@ -58056,7 +58060,18 @@ case 'sticker': {
             break
         }
 
-        if (/image/.test(mime)) {
+        if (/image\/gif/i.test(mime)) {
+            let media = await downloadMediaFrom(quoted)
+            const animWebp = await videoToAnimatedWebp512(media, {
+                maxSeconds: 6,
+                packname: stickerPack,
+                author: stickerAuthor
+            })
+            await Furina.sendMessage(m.chat, { sticker: animWebp }, { quoted: m })
+
+            global.db.users[m.sender].limit = limitUser - biaya
+
+        } else if (/image/.test(mime)) {
             let media = await downloadMediaFrom(quoted)
             await Furina.sendImageAsSticker(m.chat, media, m, {
                 packname: stickerPack,
@@ -58147,16 +58162,16 @@ case 'stikersound': {
     const helpMsg =
         `🔊 *STIKER SUARA WHATSAPP*\n` +
         `_(Kompatibel Android, iOS & WhatsApp Web)_\n\n` +
-        `📌 *Cara Pakai (3 Mode):*\n` +
-        `1️⃣ *Dari Video:*\n` +
+        `📌 *Cara Pakai (3 Mode — dukung Video, GIF, Gambar & Stiker):*\n` +
+        `1️⃣ *Dari Video Bersuara:*\n` +
         `   Kirim / balas video bersuara (maks 15 detik) dengan *${prefix + command}*\n\n` +
-        `2️⃣ *Dari Gambar / Stiker + Teks (TTS):*\n` +
-        `   Balas gambar/stiker lalu ketik:\n` +
+        `2️⃣ *Dari GIF / Gambar / Stiker + Teks (TTS):*\n` +
+        `   Balas GIF/gambar/stiker lalu ketik:\n` +
         `   *${prefix + command} halo semuanya!*\n` +
         `   _(Opsional bahasa: *${prefix + command} [en] hello guys* / *[ja] konnichiwa*)_\n` +
-        `   _(Opsional gerak: *-float*, *-bounce*, *-goyang*, *-putar*)_\n\n` +
-        `3️⃣ *Gabung Gambar + Audio / VN:*\n` +
-        `   Balas pesan Audio/VN sambil kirim gambar dengan caption *${prefix + command}*\n\n` +
+        `   _(Opsional gerak utk gambar: *-float*, *-bounce*, *-goyang*, *-putar*)_\n\n` +
+        `3️⃣ *Gabung GIF / Gambar + Audio / VN:*\n` +
+        `   Balas pesan Audio/VN sambil kirim GIF/gambar dengan caption *${prefix + command}*\n\n` +
         `💡 *Tips:* Fitur ini juga terintegrasi langsung di *${prefix}s* / *${prefix}stiker*!`
 
     if ((!mime && !selfMime) || /^(help|menu)$/i.test((text || '').trim())) {
@@ -58210,14 +58225,18 @@ case 'stikersound': {
     try {
         await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {})
 
-        // Mode 3: Kirim gambar sambil membalas audio/VN
-        if (/image|webp/i.test(selfMime) && /audio/i.test(qMime)) {
-            const [imgBuf, audBuf] = await Promise.all([
+        const buildVisualSticker = (buf, mediaMime) => /video|gif/i.test(mediaMime || '')
+            ? videoToAnimatedWebp512(buf, { maxSeconds: 6, packname: stickerPack, author: stickerAuthor })
+            : imageToAnimatedWebp512(buf, { motion, packname: stickerPack, author: stickerAuthor })
+
+        // Mode 3: Kirim gambar/GIF/video sambil membalas audio/VN
+        if (/image|webp|video/i.test(selfMime) && /audio/i.test(qMime)) {
+            const [visBuf, audBuf] = await Promise.all([
                 downloadMediaFrom(m),
                 downloadMediaFrom(m.quoted)
             ])
             const [stickerBuf, audioRes] = await Promise.all([
-                imageToAnimatedWebp512(imgBuf, { motion, packname: stickerPack, author: stickerAuthor }),
+                buildVisualSticker(visBuf, selfMime),
                 audioToOpus(audBuf, { maxSeconds: 10, inputExt: 'ogg' })
             ])
             await sendSoundSticker(Furina, m.chat, {
@@ -58231,16 +58250,47 @@ case 'stikersound': {
             break
         }
 
-        // Mode 1: Video bersuara
-        if (/video/i.test(mime)) {
+        // Mode 1 & GIF+TTS: Video atau GIF
+        if (/video|image\/gif/i.test(mime)) {
             const seconds = Number(quotedMessage.seconds || quotedMessage.duration || 0)
             if (seconds > 15) {
-                return replyFurina(`❌ Durasi video terlalu panjang (${seconds} detik). Maksimal 15 detik.`)
+                return replyFurina(`❌ Durasi GIF/video terlalu panjang (${seconds} detik). Maksimal 15 detik.`)
             }
             const videoBuf = await downloadMediaFrom(quoted)
-            const hasAud = await hasAudioStream(videoBuf, 'mp4')
+
+            // Jika user menyertakan teks pada GIF/video, gunakan animasi asli GIF/video + suara TTS
+            if (rawPrompt) {
+                let lang = 'id'
+                let ttsText = rawPrompt
+                const langMatch = ttsText.match(/^\[([a-zA-Z-]{2,5})\]\s*(.+)$/s)
+                if (langMatch) {
+                    lang = langMatch[1].toLowerCase()
+                    ttsText = langMatch[2].trim()
+                }
+                const [stickerBuf, audioRes] = await Promise.all([
+                    videoToAnimatedWebp512(videoBuf, { maxSeconds: 6, packname: stickerPack, author: stickerAuthor }),
+                    textToOpusAudio(ttsText, { lang, maxSeconds: 10 })
+                ])
+                await sendSoundSticker(Furina, m.chat, {
+                    sticker: stickerBuf,
+                    audio: audioRes.audio,
+                    durationMs: audioRes.durationMs,
+                    quoted: m
+                })
+                global.db.users[m.sender].limit = limitUser - biaya
+                await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+                break
+            }
+
+            const hasAud = !/image\/gif/i.test(mime) && await hasAudioStream(videoBuf, 'mp4')
             if (!hasAud) {
-                return replyFurina(`❌ Video ini tidak memiliki suara/audio.\nGunakan *${prefix}s* untuk membuat stiker animasi biasa.`)
+                return replyFurina(
+                    `❌ GIF/video ini tidak memiliki audio.\n\n` +
+                    `💡 *Cara memberi suara ke GIF:*\n` +
+                    `• Balas GIF ini lalu ketik *${prefix + command} halo semuanya*\n` +
+                    `• Atau balas VN/audio sambil kirim GIF dengan caption *${prefix + command}*\n` +
+                    `• Untuk stiker animasi biasa tanpa suara, gunakan *${prefix}s*.`
+                )
             }
             const assets = await videoToSoundStickerAssets(videoBuf, {
                 maxSeconds: 10,
