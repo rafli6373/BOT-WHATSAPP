@@ -56,12 +56,9 @@ const {
   hasAudioStream,
   audioToOpus,
   videoToAnimatedWebp512,
-  imageToStaticWebp512,
   imageToAnimatedWebp512,
   videoToSoundStickerAssets,
-  generateAiStickerImage,
-  sendSoundSticker,
-  sendAiSticker
+  sendSoundSticker
 } = require('./lib/soundSticker');
 installSoundStickerCodec();
 global.soundStickerSession = global.soundStickerSession || {};
@@ -58506,115 +58503,6 @@ case 'stikersound': {
         console.error('[STIKERSUARA ERROR]', e?.stack || e?.message || e)
         await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
         return replyFurina(`❌ Gagal memproses stiker suara: ${e?.message || 'Terjadi kesalahan.'}`)
-    }
-}
-break
-
-case 'stikerai':
-case 'stickerai':
-case 'aistiker':
-case 'aisticker':
-case 'stikermeta': {
-    if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 }
-
-    const biaya = 2
-    const limitUser = Number(global.db.users[m.sender].limit) || 0
-
-    if (limitUser < biaya) {
-        return replyFurina(`❌ Limit kamu tidak cukup!
-
-💳 Limit dibutuhkan : ${biaya}
-📊 Limit kamu : ${limitUser}`)
-    }
-
-    const rawInput = (text || '').trim()
-    if (!rawInput || /^(help|menu)$/i.test(rawInput)) {
-        return replyFurina(
-            `✨ *STIKER AI BERGERAK & STATIS*\n\n` +
-            `Buat stiker AI langsung dari teks (background transparan & bisa langsung disimpan ke Favorit WA!)\n\n` +
-            `📌 *Cara Pakai:*\n` +
-            `• *${prefix + command} kucing lucu pakai kacamata*\n` +
-            `  _(Default: Stiker AI bergerak halus & transparan)_\n` +
-            `• *${prefix + command} robot keren -diam*\n` +
-            `  _(Mode statis / tidak bergerak)_\n` +
-            `• *${prefix + command} anime senyum -goyang*\n` +
-            `  _(Pilihan gerak: *-float*, *-bounce*, *-goyang*, *-putar*, *-zoom*)_\n` +
-            `• *${prefix + command} naga api -bg*\n` +
-            `  _(Pertahankan background asli)_\n\n` +
-            `💳 *Biaya:* ${biaya} Limit\n` +
-            `⭐ *Simpan Stiker:* Ketuk stiker yang dikirim lalu pilih *Tambahkan ke Favorit*!`
-        )
-    }
-
-    let isAnimated = true
-    let removeBg = true
-    let motion = 'float'
-
-    const motionFlags = {
-        '-bounce': 'bounce', '-lompat': 'bounce',
-        '-goyang': 'goyang', '-wobble': 'goyang', '-shake': 'goyang',
-        '-putar': 'putar', '-spin': 'putar',
-        '-zoom': 'zoom', '-pulse': 'zoom',
-        '-float': 'float'
-    }
-
-    const cleanPrompt = rawInput
-        .split(/\s+/)
-        .filter((tok) => {
-            const lower = tok.toLowerCase()
-            if (lower === '-diam' || lower === '-static' || lower === '--static') {
-                isAnimated = false
-                return false
-            }
-            if (lower === '-bg' || lower === '-withbg' || lower === '--bg') {
-                removeBg = false
-                return false
-            }
-            if (motionFlags[lower]) {
-                motion = motionFlags[lower]
-                isAnimated = true
-                return false
-            }
-            return true
-        })
-        .join(' ')
-        .trim()
-
-    if (!cleanPrompt) {
-        return replyFurina(`❌ Deskripsi stiker tidak boleh kosong!\nContoh: *${prefix + command} kucing lucu pakai kacamata*`)
-    }
-
-    try {
-        await Furina.sendMessage(m.chat, { react: { text: '🎨', key: m.key } }).catch(() => {})
-
-        const stickerPack = global.packname || 'Furina AI'
-        const stickerAuthor = global.author || 'Furina Bot'
-
-        const { imageBuffer } = await generateAiStickerImage(cleanPrompt, { removeBg })
-        const webpSticker = isAnimated
-            ? await imageToAnimatedWebp512(imageBuffer, {
-                motion,
-                packname: stickerPack,
-                author: stickerAuthor
-            })
-            : await imageToStaticWebp512(imageBuffer, {
-                packname: stickerPack,
-                author: stickerAuthor
-            })
-
-        await sendAiSticker(Furina, m.chat, {
-            sticker: webpSticker,
-            isAnimated,
-            isAiSticker: true,
-            quoted: m
-        })
-
-        global.db.users[m.sender].limit = limitUser - biaya
-        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
-    } catch (e) {
-        console.error('[STIKERAI ERROR]', e?.stack || e?.message || e)
-        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
-        return replyFurina(`❌ Gagal membuat stiker AI: ${e?.message || 'Terjadi kesalahan.'}`)
     }
 }
 break
