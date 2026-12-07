@@ -1,28 +1,30 @@
-const axios = require("axios")
-const https = require("https")
-const fetch = require("node-fetch")
-const WebSocket = require("ws")
+'use strict'
 
-const BASE_URL = "https://hub.ytconvert.org/api/download"
-const headers = {
-  "Content-Type": "application/json",
-  "Accept": "application/json",
-  "Origin": "https://media.ytmp3.gg",
-  "Referer": "https://media.ytmp3.gg/",
-  "User-Agent": "Mozilla/5.0"
-}
-const delay = ms => new Promise(res => setTimeout(res, ms))
+const axios = require('axios')
 
-function extractVideoId(url) {
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+
+function extractVideoId(inputUrl) {
+  const raw = String(inputUrl || '').trim()
+  if (!raw) return null
+  if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw
   try {
-    const u = new URL(url)
-    if (u.searchParams.get("v")) return u.searchParams.get("v")
-    if (u.hostname.includes("youtu.be")) return u.pathname.split("/")[1]
-    if (u.pathname.includes("/shorts/")) return u.pathname.split("/shorts/")[1]
-    return null
-  } catch {
-    return null
-  }
+    const u = new URL(raw)
+    if (u.searchParams.get('v')) return u.searchParams.get('v').slice(0, 11)
+    if (u.hostname.includes('youtu.be')) {
+      const seg = u.pathname.replace(/^\/+/, '').split('/')[0]
+      if (seg && seg.length >= 11) return seg.slice(0, 11)
+    }
+    const pathMatch = u.pathname.match(/\/(?:shorts|embed|live|v)\/([a-zA-Z0-9_-]{11})/)
+    if (pathMatch?.[1]) return pathMatch[1]
+  } catch {}
+  const regexMatch = raw.match(/(?:v=|youtu\.be\/|\/(?:shorts|embed|live|v)\/)([a-zA-Z0-9_-]{11})/)
+  return regexMatch ? regexMatch[1] : null
+}
+
+function normalizeYoutubeUrl(url) {
+  const id = extractVideoId(url)
+  return id ? `https://www.youtube.com/watch?v=${id}` : String(url || '').trim()
 }
 
 function buildThumbnail(url, fallback = null) {
@@ -31,228 +33,260 @@ function buildThumbnail(url, fallback = null) {
   return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
 }
 
-// [PERBAIKAN JUDUL NULL] Menggunakan API oEmbed Resmi YouTube
 async function getYoutubeTitle(url) {
   try {
-    const { data } = await axios.get(`https://www.youtube.com/oembed?url=${url}&format=json`);
-    return data.title || "YouTube Video";
-  } catch (e) {
-    return "YouTube Video (Title tidak ditemukan)";
+    const cleanUrl = normalizeYoutubeUrl(url)
+    const { data } = await axios.get(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(cleanUrl)}&format=json`,
+      { timeout: 10000, headers: { 'User-Agent': UA } }
+    )
+    return data?.title || 'YouTube Video'
+  } catch {
+    return 'YouTube Video'
   }
 }
 
-async function requestConvert(payload) {
-  const res = await axios.post(BASE_URL, payload, { headers })
-  return res.data
-}
-
-async function waitUntilReady(statusUrl) {
-  while (true) {
-    const { data } = await axios.get(statusUrl, {
-      headers: { "User-Agent": "Mozilla/5.0" }
-    })
-
-    if (data.status === "completed" || data.downloadUrl) return data
-    if (data.status === "error") throw new Error("Convert error")
-
-    await delay(3000)
+function parseHeight(media) {
+  if (Number.isFinite(media?.height) && Number.isFinite(media?.width)) {
+    // For vertical Shorts (e.g. 720x1280 or 1080x1920), YouTube labels resolution by the shorter edge
+    return Math.min(media.width, media.height)
   }
+  const label = String(media?.qualityLabel || media?.quality || media?.label || '')
+  const m = label.match(/(\d{3,4})p/i)
+  return m ? Number(m[1]) : 0
 }
 
-async function primaryMP3(url) {
-  const titleFallback = await getYoutubeTitle(url)
-  const convert = await requestConvert({
-    url,
-    os: "windows",
-    output: { type: "audio", format: "mp3" }
-  })
-  const status = await waitUntilReady(convert.statusUrl)
+function pickBestOriginalAudio(medias) {
+  const audios = medias.filter((m) => m && m.type === 'audio' && m.url)
+  if (!audios.length) return null
 
-  return {
-    title: convert.title || titleFallback,
-    downloadUrl: status.downloadUrl,
-    thumbnail: buildThumbnail(url)
+  const scoreAudio = (m) => {
+    let score = 0
+    const mime = String(m.mimeType || '')
+    const track = m.audioTrack || {}
+    // Strongly prefer original / default audio track over YouTube auto-dubbed tracks
+    if (track.audioIsDefault === true) score += 10000
+    if (track.isAutoDubbed === true) score -= 5000
+    if (track.audioIsDefault === false && !track.isAutoDubbed) score -= 1000
+    if (/original/i.test(String(track.displayName || ''))) score += 2000
+    // Prefer M4A (AAC/mp4a) so FFmpeg can stream-copy straight into MP4 container
+    if (/mp4a/i.test(mime) || m.itag === 140 || m.itag === 139) score += 500
+    else if (/opus/i.test(mime) || m.itag === 251) score += 200
+    score += Math.min(Number(m.averageBitrate || m.bitrate || 0) / 1000, 320)
+    return score
   }
+
+  return audios.slice().sort((a, b) => scoreAudio(b) - scoreAudio(a))[0]
 }
 
-async function primaryMP4(url, quality = "720") {
-  const titleFallback = await getYoutubeTitle(url)
-  const convert = await requestConvert({
-    url,
-    os: "windows",
-    output: { type: "video", format: "mp4", quality: quality + "p" }
-  })
-  const status = await waitUntilReady(convert.statusUrl)
-
-  return {
-    title: convert.title || titleFallback,
-    downloadUrl: status.downloadUrl,
-    thumbnail: buildThumbnail(url),
-    quality
+async function fetchCliptoData(watchUrl) {
+  const { data } = await axios.post(
+    'https://www.clipto.com/api/youtube',
+    { url: watchUrl },
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': UA,
+        Origin: 'https://www.clipto.com',
+        Referer: 'https://www.clipto.com/'
+      },
+      timeout: 25000
+    }
+  )
+  if (!data?.success || !Array.isArray(data.medias) || !data.medias.length) {
+    throw new Error(data?.message || 'Clipto tidak mengembalikan daftar media')
   }
+  return data
 }
 
-async function secondaryDownload(url, type = "mp3", format = "128") {
-  const titleFallback = await getYoutubeTitle(url)
-  const params =
-    type === "mp3"
-      ? { format: "mp3", audio_quality: format, url }
-      : { format, url }
+async function cliptoMP4(url, quality = '720') {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const targetH = Number(String(quality).replace(/[^0-9]/g, '')) || 720
+  const data = await fetchCliptoData(watchUrl)
+  const medias = data.medias
+  const title = data.title || (await getYoutubeTitle(watchUrl))
+  const thumbnail = data.thumbnail || buildThumbnail(watchUrl)
 
-  const { data } = await axios.get(
-    "https://p.lbserver.xyz/ajax/download.php",
-    { params }
+  // 1. Check muxed MP4 stream (contains both video + audio, usually itag 18 = 360p or itag 22 = 720p)
+  const muxedStreams = medias.filter(
+    (m) =>
+      m &&
+      m.url &&
+      m.type === 'video' &&
+      (m.is_audio === true || m.itag === 18 || m.itag === 22 || /avc1.*mp4a/i.test(String(m.mimeType || '')))
   )
 
-  if (!data?.progress_url) throw new Error("No progress_url")
-
-  return new Promise(resolve => {
-    const poll = async () => {
-      try {
-        const { data: res } = await axios.get(data.progress_url)
-        if (res.progress >= 1000) {
-          resolve({
-            title: data.title || data.info?.title || titleFallback,
-            downloadUrl: res.download_url,
-            thumbnail: data.info?.image || buildThumbnail(url)
-          })
-        } else setTimeout(poll, 500)
-      } catch {
-        setTimeout(poll, 500)
-      }
+  const exactMuxed = muxedStreams.find((m) => parseHeight(m) === targetH)
+  if (exactMuxed) {
+    return {
+      title,
+      downloadUrl: exactMuxed.url,
+      audioUrl: null,
+      audioIsM4a: false,
+      thumbnail,
+      quality: String(parseHeight(exactMuxed) || targetH),
+      source: 'clipto-muxed'
     }
-    poll()
-  })
-}
-
-const SaveNow = {
-  api: "https://p.savenow.to",
-  key: "dfcb6d76f2f6a9894gjkege8a4ab232222",
-  agent: new https.Agent({ rejectUnauthorized: false })
-}
-
-async function tertiaryDownload(url, type = "mp3") {
-  const titleFallback = await getYoutubeTitle(url)
-  const format = type === "mp3" ? "mp3" : "720"
-
-  const { data } = await axios.get(`${SaveNow.api}/ajax/download.php`, {
-    params: { format, url, api: SaveNow.key },
-    httpsAgent: SaveNow.agent
-  })
-
-  for (let i = 0; i < 40; i++) {
-    try {
-      const { data: res } = await axios.get(data.progress_url, {
-        httpsAgent: SaveNow.agent
-      })
-
-      if (res.success && res.download_url) {
-        return {
-          title: data.info?.title || titleFallback,
-          downloadUrl: res.download_url,
-          thumbnail: data.info?.image || buildThumbnail(url)
-        }
-      }
-    } catch {}
-
-    await delay(2500)
   }
 
-  throw new Error("SaveNow gagal")
-}
+  // 2. Pick best H.264 (avc1) adaptive MP4 video stream matching target resolution (or closest <= target, else lowest available)
+  const h264Streams = medias
+    .filter(
+      (m) =>
+        m &&
+        m.url &&
+        m.type === 'video' &&
+        !m.is_audio &&
+        /video\/mp4/i.test(String(m.mimeType || '')) &&
+        /avc1/i.test(String(m.mimeType || ''))
+    )
+    .map((m) => ({ media: m, height: parseHeight(m) }))
+    .filter((x) => x.height > 0)
 
-const SS_HEADERS = {
-  'User-Agent': 'Mozilla/5.0',
-  'Content-Type': 'application/x-www-form-urlencoded',
-  'origin': 'https://ssyoutube.online',
-  'referer': 'https://ssyoutube.online/en12/'
-}
+  const audioTrack = pickBestOriginalAudio(medias)
 
-function wsWait(url) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url)
-
-    ws.onmessage = e => {
-      try {
-        const d = JSON.parse(e.data)
-        if (d.status === "done") {
-          ws.close()
-          resolve(d.output.url)
-        }
-      } catch {}
+  if (h264Streams.length && audioTrack) {
+    h264Streams.sort((a, b) => Math.abs(a.height - targetH) - Math.abs(b.height - targetH) || (b.media.fps || 0) - (a.media.fps || 0))
+    const chosen = h264Streams[0]
+    const audioMime = String(audioTrack.mimeType || '')
+    return {
+      title,
+      downloadUrl: chosen.media.url,
+      audioUrl: audioTrack.url,
+      audioIsM4a: /mp4a/i.test(audioMime) || audioTrack.itag === 140 || audioTrack.itag === 139,
+      thumbnail,
+      quality: String(chosen.height || targetH),
+      source: 'clipto-hd'
     }
-
-    ws.onerror = () => reject("WS error")
-  })
-}
-
-async function quaternaryDownload(url, type = "mp3", quality = "720") {
-  const titleFallback = await getYoutubeTitle(url)
-  const resolusi = type === "mp3" ? "audio" : quality
-
-  const r = await fetch("https://ssyoutube.online/yt-video-detail/", {
-    method: "POST",
-    headers: SS_HEADERS,
-    body: new URLSearchParams({ videoURL: url })
-  })
-
-  const html = await r.text()
-
-  const title = (html.match(/videoTitle[^>]*>(.*?)</) || [])[1] || titleFallback
-  const thumbnail = (html.match(/thumbnail" src="([^"]+)/) || [])[1] || buildThumbnail(url)
-
-  if (resolusi === "audio") {
-    const req = await fetch("https://ssyoutube.online/wp-admin/admin-ajax.php", {
-      method: "POST",
-      headers: SS_HEADERS,
-      body: new URLSearchParams({
-        action: "get_mp3_conversion_url",
-        videoUrl: url
-      })
-    })
-
-    const json = await req.json()
-
-    return { title, thumbnail, downloadUrl: json.data.url }
   }
 
-  throw new Error("SSYoutube MP4 skip (fallback only mp3 safe)")
+  // 3. Fallback to any available muxed MP4 stream (e.g. 360p itag 18)
+  if (muxedStreams.length) {
+    const chosen = muxedStreams[0]
+    return {
+      title,
+      downloadUrl: chosen.url,
+      audioUrl: null,
+      audioIsM4a: false,
+      thumbnail,
+      quality: String(parseHeight(chosen) || quality),
+      source: 'clipto-muxed-fallback'
+    }
+  }
+
+  throw new Error('Tidak ada stream MP4 valid di Clipto')
+}
+
+async function faaMP4(url, quality = '720') {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const titleFallback = await getYoutubeTitle(watchUrl)
+  const { data } = await axios.get(
+    `https://api-faa.my.id/faa/ytmp4?url=${encodeURIComponent(watchUrl)}&quality=${encodeURIComponent(quality)}`,
+    { timeout: 45000, headers: { 'User-Agent': UA } }
+  )
+  const dlUrl = data?.result?.download_url || data?.result?.url || data?.result?.mp4
+  if (!data?.status || !dlUrl) {
+    throw new Error(data?.message || 'Faa ytmp4 gagal')
+  }
+  return {
+    title: data.result?.title || titleFallback,
+    downloadUrl: dlUrl,
+    audioUrl: null,
+    audioIsM4a: false,
+    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
+    quality: String(data.result?.quality || quality),
+    source: 'faa'
+  }
+}
+
+async function faaMP3(url) {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const titleFallback = await getYoutubeTitle(watchUrl)
+  const { data } = await axios.get(
+    `https://api-faa.my.id/faa/ytmp3?url=${encodeURIComponent(watchUrl)}`,
+    { timeout: 45000, headers: { 'User-Agent': UA } }
+  )
+  const dlUrl = data?.result?.mp3 || data?.result?.download_url || data?.result?.url
+  if (!data?.status || !dlUrl) {
+    throw new Error(data?.message || 'Faa ytmp3 gagal')
+  }
+  return {
+    title: data.result?.title || titleFallback,
+    downloadUrl: dlUrl,
+    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
+    source: 'faa'
+  }
+}
+
+async function nexrayMP3(url) {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const titleFallback = await getYoutubeTitle(watchUrl)
+  const { data } = await axios.get(
+    `https://api.nexray.eu.cc/downloader/ytmp3?url=${encodeURIComponent(watchUrl)}`,
+    { timeout: 30000, headers: { 'User-Agent': UA } }
+  )
+  const dlUrl = data?.result?.url || data?.result?.download_url
+  if (!data?.status || !dlUrl) {
+    throw new Error(data?.error || 'Nexray ytmp3 gagal')
+  }
+  return {
+    title: data.result?.title || titleFallback,
+    downloadUrl: dlUrl,
+    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
+    source: 'nexray'
+  }
+}
+
+async function cliptoMP3(url) {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const data = await fetchCliptoData(watchUrl)
+  const audio = pickBestOriginalAudio(data.medias)
+  if (!audio?.url) throw new Error('Audio stream tidak ditemukan di Clipto')
+  return {
+    title: data.title || (await getYoutubeTitle(watchUrl)),
+    downloadUrl: audio.url,
+    thumbnail: data.thumbnail || buildThumbnail(watchUrl),
+    source: 'clipto'
+  }
 }
 
 /* =========================
-   MAIN FUNCTION
+   MAIN FUNCTIONS
 ========================= */
 
 async function ytmp3(url) {
-  try {
-    return await primaryMP3(url)
-  } catch {
+  const providers = [
+    () => faaMP3(url),
+    () => nexrayMP3(url),
+    () => cliptoMP3(url)
+  ]
+  let lastErr
+  for (const fn of providers) {
     try {
-      return await secondaryDownload(url, "mp3")
-    } catch {
-      try {
-        return await tertiaryDownload(url, "mp3")
-      } catch {
-        return await quaternaryDownload(url, "mp3")
-      }
+      return await fn()
+    } catch (e) {
+      lastErr = e
+      console.warn('[YTMP3 FALLBACK]', e?.message || e)
     }
   }
+  throw new Error(`Semua server audio gagal: ${lastErr?.message || 'unknown'}`)
 }
 
-async function ytmp4(url, quality = "720") {
-  try {
-    return await primaryMP4(url, quality)
-  } catch {
+async function ytmp4(url, quality = '720') {
+  const providers = [
+    () => cliptoMP4(url, quality),
+    () => faaMP4(url, quality)
+  ]
+  let lastErr
+  for (const fn of providers) {
     try {
-      return await secondaryDownload(url, "mp4", quality)
-    } catch {
-      try {
-        return await tertiaryDownload(url, "mp4")
-      } catch {
-        throw new Error("Semua server video gagal")
-      }
+      return await fn()
+    } catch (e) {
+      lastErr = e
+      console.warn('[YTMP4 FALLBACK]', e?.message || e)
     }
   }
+  throw new Error(`Semua server video gagal: ${lastErr?.message || 'unknown'}`)
 }
 
-module.exports = { ytmp3, ytmp4 }
+module.exports = { ytmp3, ytmp4, extractVideoId, normalizeYoutubeUrl }

@@ -56353,8 +56353,17 @@ break;
 case 'ytmp4': {
   if (!text) return replyFurina(`Duh, kamu ini pelupa atau gimana sih? 🙄\nMasukin link YouTube-nya dulu baru aku bantu!\n\n📌 Contoh: ${prefix + command} https://youtu.be/...`)
   
-  const { exec } = require('child_process')
-  const ffmpegPath = require('ffmpeg-static') // 👈 TAMBAHKAN INI (Mengambil path FFmpeg dari node_modules)
+  const { execFile } = require('child_process')
+  let ffmpegPath = 'ffmpeg'
+  try {
+    const inst = require('@ffmpeg-installer/ffmpeg').path
+    if (inst && fs.existsSync(inst)) ffmpegPath = inst
+  } catch {
+    try {
+      const stat = require('ffmpeg-static')
+      if (stat && fs.existsSync(stat)) ffmpegPath = stat
+    } catch {}
+  }
   
   const limitHarga = {
     "144": 2, "240": 4, "360": 6, "480": 8, "720": 10, "1080": 20
@@ -56370,15 +56379,45 @@ case 'ytmp4': {
       return replyFurina("Eits! 🔒 Resolusi 1080p itu cuma buat user Premium! Kamu beli dulu sana, jangan mau gratisan terus! 😤")
     }
 
+    if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 }
     let biaya = limitHarga[quality] || 1
-    let limitUser = global.db.users[m.sender].limit
+    let limitUser = Number(global.db.users[m.sender].limit) || 0
 
     if (limitUser < biaya) {
       return replyFurina(`Duh, limit kamu tipis banget sih! 😒\nNggak cukup buat download kualitas ${quality}p!\n\n💳 Butuh: ${biaya}\n📊 Sisa limit kamu: ${limitUser}\n\nSana buy limit dulu, baru balik ke aku!`)
     }
 
-    const tmpFile = path.resolve(`./temp/ytmp4_${m.sender.split('@')[0]}_${Date.now()}.mp4`)
-    const fixedFile = path.resolve(`./temp/ytmp4_fixed_${m.sender.split('@')[0]}_${Date.now()}.mp4`)
+    fs.mkdirSync(path.resolve('./temp'), { recursive: true })
+    const stamp = `${m.sender.split('@')[0]}_${Date.now()}`
+    const tmpFile = path.resolve(`./temp/ytmp4_${stamp}.mp4`)
+    const tmpAudioFile = path.resolve(`./temp/ytmp4_aud_${stamp}.m4a`)
+    const fixedFile = path.resolve(`./temp/ytmp4_fixed_${stamp}.mp4`)
+
+    const downloadToFile = async (fileUrl, destPath) => {
+      const writer = fs.createWriteStream(destPath)
+      const resp = await axios({
+        url: fileUrl,
+        method: 'GET',
+        responseType: 'stream',
+        timeout: 120000,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+        }
+      })
+      resp.data.pipe(writer)
+      await new Promise((resolve, reject) => {
+        writer.on('finish', resolve)
+        writer.on('error', reject)
+        resp.data.on('error', reject)
+      })
+    }
+
+    const runFfmpegArgs = (ffArgs) => new Promise((resolve, reject) => {
+      execFile(ffmpegPath, ffArgs, { timeout: 120000, maxBuffer: 20 * 1024 * 1024 }, (err, _stdout, stderr) => {
+        if (err) return reject(new Error(String(stderr || err.message).slice(-300)))
+        resolve()
+      })
+    })
 
     try {
       Furina.sendMessage(m.chat, { react: { text: '⌛', key: m.key } })
@@ -56390,36 +56429,51 @@ case 'ytmp4': {
           Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
           return replyFurina('Duh, servernya lagi error nih, gagal dapet link! Coba lagi nanti ya!')
       }
-      const writer = fs.createWriteStream(tmpFile)
-      const vidResponse = await axios({
-          url: res.downloadUrl,
-          method: 'GET',
-          responseType: 'stream',
-          headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
-          }
-      })
 
-      vidResponse.data.pipe(writer)
+      if (res.audioUrl) {
+        // Download video HD + audio original secara paralel lalu mux cepat ke MP4
+        await Promise.all([
+          downloadToFile(res.downloadUrl, tmpFile),
+          downloadToFile(res.audioUrl, tmpAudioFile)
+        ])
+        const audioCodecArgs = res.audioIsM4a ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k']
+        try {
+          await runFfmpegArgs([
+            '-y', '-hide_banner', '-loglevel', 'error',
+            '-i', tmpFile, '-i', tmpAudioFile,
+            '-c:v', 'copy', ...audioCodecArgs,
+            '-movflags', '+faststart', '-shortest',
+            fixedFile
+          ])
+        } catch {
+          await runFfmpegArgs([
+            '-y', '-hide_banner', '-loglevel', 'error',
+            '-i', tmpFile, '-i', tmpAudioFile,
+            '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
+            '-movflags', '+faststart', '-shortest',
+            fixedFile
+          ])
+        }
+      } else {
+        await downloadToFile(res.downloadUrl, tmpFile)
+        try {
+          await runFfmpegArgs([
+            '-y', '-hide_banner', '-loglevel', 'error',
+            '-i', tmpFile, '-c', 'copy', '-movflags', '+faststart',
+            fixedFile
+          ])
+        } catch {
+          fs.copyFileSync(tmpFile, fixedFile)
+        }
+      }
 
-      await new Promise((resolve, reject) => {
-          writer.on('finish', resolve)
-          writer.on('error', reject)
-      })
-
-      await new Promise((resolve, reject) => {
-          exec(`"${ffmpegPath}" -i "${tmpFile}" -c copy -movflags +faststart "${fixedFile}"`, (err, stdout, stderr) => {
-              if (err) return reject(err)
-              resolve()
-          })
-      })
-
-      global.db.users[m.sender].limit -= biaya
+      global.db.users[m.sender].limit = limitUser - biaya
       let sisa = global.db.users[m.sender].limit
+      const finalQuality = res.quality || quality
 
       await Furina.sendMessage(m.chat, { 
         video: fs.readFileSync(fixedFile), 
-        caption: `🎬 *${res.title}*\n\n📺 Resolusi: ${quality}p\n\n━━━━━━━━━━━━━━━\nLimit kamu kepotong ${biaya} ya! Sisa: ${sisa}\n\nTuh, tonton gih! Jangan berisik lagi! 💖`,
+        caption: `🎬 *${res.title}*\n\n📺 Resolusi: ${finalQuality}p\n\n━━━━━━━━━━━━━━━\nLimit kamu kepotong ${biaya} ya! Sisa: ${sisa}\n\nTuh, tonton gih! Jangan berisik lagi! 💖`,
         mimetype: 'video/mp4'
       }, { 
         quoted: m 
@@ -56427,16 +56481,14 @@ case 'ytmp4': {
 
       Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
 
-      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile)
-      if (fs.existsSync(fixedFile)) fs.unlinkSync(fixedFile)
-
     } catch (e) {
       Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
       replyFurina('Gagal kan... Makanya, kalau kasih link itu yang bener atau mungkin server lagi down! 💢')
       console.error(e)
-      
-      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile)
-      if (fs.existsSync(fixedFile)) fs.unlinkSync(fixedFile)
+    } finally {
+      for (const f of [tmpFile, tmpAudioFile, fixedFile]) {
+        try { if (fs.existsSync(f)) fs.unlinkSync(f) } catch {}
+      }
     }
 
   } else {
