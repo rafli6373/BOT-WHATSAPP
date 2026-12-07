@@ -1704,6 +1704,197 @@ isForwarded: true,
 function reply(teks) {
     return Furina.sendMessage(from, { text: teks }, { quoted: m })
 }
+
+// ============================================================================
+// SESI 2-LANGKAH STIKER SUARA (ditempatkan di atas sebelum antipromosi/autoAI/game)
+// ============================================================================
+const isRealCmd = isCmd && Boolean(command);
+if (!isRealCmd && global.soundStickerSession && Object.keys(global.soundStickerSession).length > 0) {
+    const ssNow = Date.now();
+    const SS_TTL = 3 * 60 * 1000;
+    for (const [k, v] of Object.entries(global.soundStickerSession)) {
+        if (!v || ssNow - (v.createdAt || 0) > SS_TTL) delete global.soundStickerSession[k];
+    }
+
+    const ssNormJid = (j) => String(j || '').replace(/:\d+(?=@)/, '').trim().toLowerCase();
+    const ssSenderIds = [...new Set([
+        m.sender,
+        m.participant,
+        m.key?.participant,
+        m.key?.senderPn
+    ].map(ssNormJid).filter(Boolean))];
+
+    let ssKey = `${m.chat}::${ssNormJid(m.sender)}`;
+    let ssSess = global.soundStickerSession[ssKey];
+    if (!ssSess) {
+        // Hanya cocokkan jika chat sama DAN pengirim (PN/LID) sama persis dengan pembuat sesi
+        for (const [k, v] of Object.entries(global.soundStickerSession)) {
+            if (v && v.chat === m.chat && Array.isArray(v.ownerIds) && v.ownerIds.some((id) => ssSenderIds.includes(id))) {
+                ssKey = k;
+                ssSess = v;
+                break;
+            }
+        }
+    }
+
+    if (ssSess) {
+        const ssText = String(m.body || m.text || '').trim().toLowerCase();
+        const ssSelfMsg = m.msg || m;
+        const ssSelfMime = ssSelfMsg.mimetype || ssSelfMsg.mimeType || '';
+        const ssSelfFile = ssSelfMsg.fileName || '';
+        const ssIsAudioMsg = m.mtype === 'audioMessage' || /audio/i.test(ssSelfMime) || /\.(mp3|ogg|opus|m4a|wav|aac|flac)$/i.test(ssSelfFile);
+        const ssIsVideoMsg = m.mtype === 'videoMessage' || /video/i.test(ssSelfMime) || /\.(mp4|mov|mkv|webm|gif)$/i.test(ssSelfFile);
+        const ssIsVisualMsg = m.mtype === 'imageMessage' || m.mtype === 'stickerMessage' || ssIsVideoMsg || /image|webp|video/i.test(ssSelfMime) || /\.(gif|mp4|mov|webm|png|jpe?g|webp)$/i.test(ssSelfFile);
+
+        const ssDownload = async (targetObj) => {
+            if (!targetObj) throw new Error('Media tidak ditemukan');
+            const cands = [targetObj.fakeObj, targetObj].filter(Boolean);
+            if (typeof targetObj.download === 'function') cands.push({ download: targetObj.download });
+            for (const c of cands) {
+                try {
+                    const buf = c.download ? await c.download() : await Furina.downloadMediaMessage(c);
+                    if (Buffer.isBuffer(buf) && buf.length > 100) return buf;
+                } catch {}
+            }
+            throw new Error('Gagal mengunduh media');
+        };
+
+        const ssBuildVisual = (buf, mediaMime, fileName = '', motion = 'float', pack = 'Furina', auth = 'Furina Bot') =>
+            (/video|gif/i.test(mediaMime || '') || /\.(gif|mp4|mov|webm)$/i.test(fileName || ''))
+                ? videoToAnimatedWebp512(buf, { maxSeconds: 6, packname: pack, author: auth })
+                : imageToAnimatedWebp512(buf, { motion, packname: pack, author: auth });
+
+        if (/^(batal|cancel|stop)$/i.test(ssText)) {
+            delete global.soundStickerSession[ssKey];
+            await replyFurina('❌ Pembuatan stiker suara dibatalkan.');
+            return;
+        }
+
+        if (ssSess.step === 'awaiting_audio') {
+            const ssQMsg = m.quoted ? (m.quoted.msg || m.quoted.m || m.quoted) : null;
+            const ssQMime = ssQMsg ? (ssQMsg.mimetype || ssQMsg.mimeType || '') : '';
+            const ssQFile = ssQMsg ? (ssQMsg.fileName || '') : '';
+            const ssQIsAudio = m.quoted?.mtype === 'audioMessage' || /audio/i.test(ssQMime) || /\.(mp3|ogg|opus|m4a|wav|aac|flac)$/i.test(ssQFile);
+            const ssQIsVideo = m.quoted?.mtype === 'videoMessage' || /video/i.test(ssQMime) || /\.(mp4|mov|mkv|webm)$/i.test(ssQFile);
+            const ssUseQuotedAudio = /^(lanjut|pakai|ini|ok|gas)$/i.test(ssText) && (ssQIsAudio || ssQIsVideo);
+
+            if (/^(lanjut|pakai|ok|gas)$/i.test(ssText) && !ssUseQuotedAudio && ssSess.visualHasAudio) {
+                delete global.soundStickerSession[ssKey];
+                if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 };
+                const lim = Number(global.db.users[m.sender].limit) || 0;
+                if (lim < 1) {
+                    await replyFurina(`❌ Limit kamu tidak cukup!\n\n💳 Limit dibutuhkan : 1\n📊 Limit kamu : ${lim}`);
+                    return;
+                }
+                try {
+                    await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {});
+                    const assets = await videoToSoundStickerAssets(ssSess.visualBuffer, {
+                        maxSeconds: 10,
+                        packname: ssSess.packname,
+                        author: ssSess.author
+                    });
+                    await sendSoundSticker(Furina, m.chat, {
+                        sticker: assets.sticker,
+                        audio: assets.audio,
+                        durationMs: assets.durationMs,
+                        quoted: m
+                    });
+                    global.db.users[m.sender].limit = lim - 1;
+                    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
+                } catch (e) {
+                    console.error('[STIKERSUARA SESSION ERR]', e?.stack || e?.message || e);
+                    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
+                    await replyFurina(`❌ Gagal memproses stiker suara: ${e?.message || 'Terjadi kesalahan.'}`);
+                }
+                return;
+            }
+
+            if (ssIsAudioMsg || ssIsVideoMsg || ssUseQuotedAudio) {
+                if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 };
+                const lim = Number(global.db.users[m.sender].limit) || 0;
+                if (lim < 1) {
+                    delete global.soundStickerSession[ssKey];
+                    await replyFurina(`❌ Limit kamu tidak cukup!\n\n💳 Limit dibutuhkan : 1\n📊 Limit kamu : ${lim}`);
+                    return;
+                }
+                try {
+                    console.log(`[STIKERSUARA] Langkah 2 (audio) cocok untuk ${m.sender} di ${m.chat} (mtype=${m.mtype}, mime=${ssSelfMime || ssQMime})`);
+                    await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {});
+                    const audTarget = ssUseQuotedAudio ? m.quoted : m;
+                    const audIsVid = ssUseQuotedAudio ? ssQIsVideo : ssIsVideoMsg;
+                    const audFile = ssUseQuotedAudio ? ssQFile : ssSelfFile;
+                    const audMime = ssUseQuotedAudio ? ssQMime : ssSelfMime;
+                    const audBuf = await ssDownload(audTarget);
+                    const extHint = audIsVid
+                        ? 'mp4'
+                        : (/mpeg|mp3/i.test(audMime) ? 'mp3' : (/mp4|m4a|aac/i.test(audMime) ? 'm4a' : ((audFile.split('.').pop() || 'ogg').toLowerCase())));
+                    const hasAud = await hasAudioStream(audBuf, extHint);
+                    if (!hasAud) {
+                        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
+                        await replyFurina('❌ File yang dikirim tidak memiliki suara/audio. Silakan kirim VN, MP3, audio, atau video bersuara (atau ketik *batal*).');
+                        return;
+                    }
+                    delete global.soundStickerSession[ssKey];
+                    const [stickerBuf, audioRes] = await Promise.all([
+                        ssBuildVisual(ssSess.visualBuffer, ssSess.visualMime, ssSess.visualFileName, ssSess.motion, ssSess.packname, ssSess.author),
+                        audioToOpus(audBuf, { maxSeconds: 10, inputExt: extHint })
+                    ]);
+                    await sendSoundSticker(Furina, m.chat, {
+                        sticker: stickerBuf,
+                        audio: audioRes.audio,
+                        durationMs: audioRes.durationMs,
+                        quoted: m
+                    });
+                    global.db.users[m.sender].limit = lim - 1;
+                    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
+                } catch (e) {
+                    console.error('[STIKERSUARA SESSION ERR]', e?.stack || e?.message || e);
+                    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
+                    await replyFurina(`❌ Gagal memproses stiker suara: ${e?.message || 'Terjadi kesalahan.'}`);
+                }
+                return;
+            }
+        } else if (ssSess.step === 'awaiting_visual') {
+            if (ssIsVisualMsg) {
+                const sec = Number(ssSelfMsg.seconds || ssSelfMsg.duration || 0);
+                if (sec > 15) {
+                    await replyFurina(`❌ Durasi GIF/video terlalu panjang (${sec} detik). Maksimal 15 detik, silakan kirim ulang (atau ketik *batal*).`);
+                    return;
+                }
+                if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 };
+                const lim = Number(global.db.users[m.sender].limit) || 0;
+                if (lim < 1) {
+                    delete global.soundStickerSession[ssKey];
+                    await replyFurina(`❌ Limit kamu tidak cukup!\n\n💳 Limit dibutuhkan : 1\n📊 Limit kamu : ${lim}`);
+                    return;
+                }
+                delete global.soundStickerSession[ssKey];
+                try {
+                    console.log(`[STIKERSUARA] Langkah 2 (visual) cocok untuk ${m.sender} di ${m.chat} (mtype=${m.mtype}, mime=${ssSelfMime})`);
+                    await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {});
+                    const visBuf = await ssDownload(m);
+                    const [stickerBuf, audioRes] = await Promise.all([
+                        ssBuildVisual(visBuf, ssSelfMime, ssSelfFile, ssSess.motion, ssSess.packname, ssSess.author),
+                        audioToOpus(ssSess.audioBuffer, { maxSeconds: 10, inputExt: ssSess.audioExt || 'ogg' })
+                    ]);
+                    await sendSoundSticker(Furina, m.chat, {
+                        sticker: stickerBuf,
+                        audio: audioRes.audio,
+                        durationMs: audioRes.durationMs,
+                        quoted: m
+                    });
+                    global.db.users[m.sender].limit = lim - 1;
+                    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
+                } catch (e) {
+                    console.error('[STIKERSUARA SESSION ERR]', e?.stack || e?.message || e);
+                    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
+                    await replyFurina(`❌ Gagal memproses stiker suara: ${e?.message || 'Terjadi kesalahan.'}`);
+                }
+                return;
+            }
+        }
+    }
+}
 const isUrl = (url) => {
     return url.match(new RegExp(/https?:\/\/(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_+.~#?&/=]*)/, 'gi'))
 }
@@ -4283,11 +4474,9 @@ if (
 
 if (db?.data?.chats[m.chat]?.antipromosi?.status && m.isGroup) {
     const messageText = m.text || m.body || m.caption || (m.message?.conversation) || (m.message?.extendedTextMessage?.text) || (m.message?.imageMessage?.caption) || (m.message?.videoMessage?.caption) || budy || '';
-    
-    if (!messageText) return;
     const promoRegex = /\b(jasjok|jasgen|jasa (joki|gendong|ft)|jual (akun|saldo|file|logo|paket|pp)|pakmal|pakpag|paket (malam|pagi)|open (joki|jasa|sewa|rental|member)|ready (saldo|akun)|fee (joki|jasa)|list (harga|joki|menu)|sewa bot|rental bot|top ?up|minat (pm|pc|dm|chat)|butuh (jasa|joki|dana))\b/i;
 
-    const match = messageText.match(promoRegex);
+    const match = messageText ? messageText.match(promoRegex) : null;
 
     if (match) {
         let user = m.sender;
@@ -6436,199 +6625,6 @@ if (!isCmd && !m.isGroup) {
         const partner = menfessRoom.a === menfessSender ? menfessRoom.b : menfessRoom.a;
         await m.copyNForward(partner, true);
         return;
-    }
-}
-
-// ============================================================================
-// SESI 2-LANGKAH STIKER SUARA (Visual -> Kirim Aset Suara -> Proses Otomatis)
-// ============================================================================
-const isRealCmd = isCmd && Boolean(command);
-if (!isRealCmd && global.soundStickerSession) {
-    const ssNow = Date.now();
-    const SS_TTL = 3 * 60 * 1000;
-    for (const [k, v] of Object.entries(global.soundStickerSession)) {
-        if (!v || ssNow - (v.createdAt || 0) > SS_TTL) delete global.soundStickerSession[k];
-    }
-
-    const ssNormJid = (j) => String(j || '').replace(/:\d+(?=@)/, '').trim().toLowerCase();
-    const ssSenderIds = [...new Set([
-        m.sender,
-        m.participant,
-        m.key?.participant,
-        m.key?.senderPn
-    ].map(ssNormJid).filter(Boolean))];
-
-    let ssKey = `${m.chat}::${ssNormJid(m.sender)}`;
-    let ssSess = global.soundStickerSession[ssKey];
-    if (!ssSess) {
-        // Fallback match hanya jika chat sama DAN salah satu ID pengirim (PN/LID) sama persis dengan pembuat sesi
-        for (const [k, v] of Object.entries(global.soundStickerSession)) {
-            if (v && v.chat === m.chat && Array.isArray(v.ownerIds) && v.ownerIds.some((id) => ssSenderIds.includes(id))) {
-                ssKey = k;
-                ssSess = v;
-                break;
-            }
-        }
-    }
-
-    if (ssSess) {
-        const ssText = String(m.body || m.text || '').trim().toLowerCase();
-        const ssSelfMsg = m.msg || m;
-        const ssSelfMime = ssSelfMsg.mimetype || ssSelfMsg.mimeType || '';
-        const ssSelfFile = ssSelfMsg.fileName || '';
-        const ssIsAudioMsg = m.mtype === 'audioMessage' || /audio/i.test(ssSelfMime) || /\.(mp3|ogg|opus|m4a|wav|aac|flac)$/i.test(ssSelfFile);
-        const ssIsVideoMsg = m.mtype === 'videoMessage' || /video/i.test(ssSelfMime) || /\.(mp4|mov|mkv|webm|gif)$/i.test(ssSelfFile);
-        const ssIsVisualMsg = m.mtype === 'imageMessage' || m.mtype === 'stickerMessage' || ssIsVideoMsg || /image|webp|video/i.test(ssSelfMime) || /\.(gif|mp4|mov|webm|png|jpe?g|webp)$/i.test(ssSelfFile);
-
-        const ssDownload = async (targetObj) => {
-            if (!targetObj) throw new Error('Media tidak ditemukan');
-            const cands = [targetObj.fakeObj, targetObj].filter(Boolean);
-            if (typeof targetObj.download === 'function') cands.push({ download: targetObj.download });
-            for (const c of cands) {
-                try {
-                    const buf = c.download ? await c.download() : await Furina.downloadMediaMessage(c);
-                    if (Buffer.isBuffer(buf) && buf.length > 100) return buf;
-                } catch {}
-            }
-            throw new Error('Gagal mengunduh media');
-        };
-
-        const ssBuildVisual = (buf, mediaMime, fileName = '', motion = 'float', pack = 'Furina', auth = 'Furina Bot') =>
-            (/video|gif/i.test(mediaMime || '') || /\.(gif|mp4|mov|webm)$/i.test(fileName || ''))
-                ? videoToAnimatedWebp512(buf, { maxSeconds: 6, packname: pack, author: auth })
-                : imageToAnimatedWebp512(buf, { motion, packname: pack, author: auth });
-
-        if (/^(batal|cancel|stop)$/i.test(ssText)) {
-            delete global.soundStickerSession[ssKey];
-            await replyFurina('❌ Pembuatan stiker suara dibatalkan.');
-            return;
-        }
-
-        if (ssSess.step === 'awaiting_audio') {
-            const ssQMsg = m.quoted ? (m.quoted.msg || m.quoted.m || m.quoted) : null;
-            const ssQMime = ssQMsg ? (ssQMsg.mimetype || ssQMsg.mimeType || '') : '';
-            const ssQFile = ssQMsg ? (ssQMsg.fileName || '') : '';
-            const ssQIsAudio = m.quoted?.mtype === 'audioMessage' || /audio/i.test(ssQMime) || /\.(mp3|ogg|opus|m4a|wav|aac|flac)$/i.test(ssQFile);
-            const ssQIsVideo = m.quoted?.mtype === 'videoMessage' || /video/i.test(ssQMime) || /\.(mp4|mov|mkv|webm)$/i.test(ssQFile);
-            const ssUseQuotedAudio = /^(lanjut|pakai|ini|ok|gas)$/i.test(ssText) && (ssQIsAudio || ssQIsVideo);
-
-            // Shortcut: ketik "lanjut" / "pakai" (tanpa reply audio lain) jika video sudah punya audio bawaan
-            if (/^(lanjut|pakai|ok|gas)$/i.test(ssText) && !ssUseQuotedAudio && ssSess.visualHasAudio) {
-                delete global.soundStickerSession[ssKey];
-                if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 };
-                const lim = Number(global.db.users[m.sender].limit) || 0;
-                if (lim < 1) {
-                    await replyFurina(`❌ Limit kamu tidak cukup!\n\n💳 Limit dibutuhkan : 1\n📊 Limit kamu : ${lim}`);
-                    return;
-                }
-                try {
-                    await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {});
-                    const assets = await videoToSoundStickerAssets(ssSess.visualBuffer, {
-                        maxSeconds: 10,
-                        packname: ssSess.packname,
-                        author: ssSess.author
-                    });
-                    await sendSoundSticker(Furina, m.chat, {
-                        sticker: assets.sticker,
-                        audio: assets.audio,
-                        durationMs: assets.durationMs,
-                        quoted: m
-                    });
-                    global.db.users[m.sender].limit = lim - 1;
-                    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
-                } catch (e) {
-                    console.error('[STIKERSUARA SESSION ERR]', e?.stack || e?.message || e);
-                    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
-                    await replyFurina(`❌ Gagal memproses stiker suara: ${e?.message || 'Terjadi kesalahan.'}`);
-                }
-                return;
-            }
-
-            // Terima aset suara (kirim langsung VN / Audio / MP3 / Video, atau reply audio lama dengan "pakai")
-            if (ssIsAudioMsg || ssIsVideoMsg || ssUseQuotedAudio) {
-                if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 };
-                const lim = Number(global.db.users[m.sender].limit) || 0;
-                if (lim < 1) {
-                    delete global.soundStickerSession[ssKey];
-                    await replyFurina(`❌ Limit kamu tidak cukup!\n\n💳 Limit dibutuhkan : 1\n📊 Limit kamu : ${lim}`);
-                    return;
-                }
-                try {
-                    console.log(`[STIKERSUARA] Memproses langkah 2 (audio) untuk ${m.sender} di ${m.chat} (mtype=${m.mtype}, mime=${ssSelfMime || ssQMime})`);
-                    await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {});
-                    const audTarget = ssUseQuotedAudio ? m.quoted : m;
-                    const audIsVid = ssUseQuotedAudio ? ssQIsVideo : ssIsVideoMsg;
-                    const audFile = ssUseQuotedAudio ? ssQFile : ssSelfFile;
-                    const audMime = ssUseQuotedAudio ? ssQMime : ssSelfMime;
-                    const audBuf = await ssDownload(audTarget);
-                    const extHint = audIsVid
-                        ? 'mp4'
-                        : (/mpeg|mp3/i.test(audMime) ? 'mp3' : (/mp4|m4a|aac/i.test(audMime) ? 'm4a' : ((audFile.split('.').pop() || 'ogg').toLowerCase())));
-                    const hasAud = await hasAudioStream(audBuf, extHint);
-                    if (!hasAud) {
-                        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
-                        await replyFurina('❌ File yang dikirim tidak memiliki suara/audio. Silakan kirim VN, MP3, audio, atau video bersuara (atau ketik *batal*).');
-                        return;
-                    }
-                    delete global.soundStickerSession[ssKey];
-                    const [stickerBuf, audioRes] = await Promise.all([
-                        ssBuildVisual(ssSess.visualBuffer, ssSess.visualMime, ssSess.visualFileName, ssSess.motion, ssSess.packname, ssSess.author),
-                        audioToOpus(audBuf, { maxSeconds: 10, inputExt: extHint })
-                    ]);
-                    await sendSoundSticker(Furina, m.chat, {
-                        sticker: stickerBuf,
-                        audio: audioRes.audio,
-                        durationMs: audioRes.durationMs,
-                        quoted: m
-                    });
-                    global.db.users[m.sender].limit = lim - 1;
-                    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
-                } catch (e) {
-                    console.error('[STIKERSUARA SESSION ERR]', e?.stack || e?.message || e);
-                    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
-                    await replyFurina(`❌ Gagal memproses stiker suara: ${e?.message || 'Terjadi kesalahan.'}`);
-                }
-                return;
-            }
-        } else if (ssSess.step === 'awaiting_visual') {
-            if (ssIsVisualMsg) {
-                const sec = Number(ssSelfMsg.seconds || ssSelfMsg.duration || 0);
-                if (sec > 15) {
-                    await replyFurina(`❌ Durasi GIF/video terlalu panjang (${sec} detik). Maksimal 15 detik, silakan kirim ulang (atau ketik *batal*).`);
-                    return;
-                }
-                if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 };
-                const lim = Number(global.db.users[m.sender].limit) || 0;
-                if (lim < 1) {
-                    delete global.soundStickerSession[ssKey];
-                    await replyFurina(`❌ Limit kamu tidak cukup!\n\n💳 Limit dibutuhkan : 1\n📊 Limit kamu : ${lim}`);
-                    return;
-                }
-                delete global.soundStickerSession[ssKey];
-                try {
-                    console.log(`[STIKERSUARA] Memproses langkah 2 (visual) untuk ${m.sender} di ${m.chat} (mtype=${m.mtype}, mime=${ssSelfMime})`);
-                    await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {});
-                    const visBuf = await ssDownload(m);
-                    const [stickerBuf, audioRes] = await Promise.all([
-                        ssBuildVisual(visBuf, ssSelfMime, ssSelfFile, ssSess.motion, ssSess.packname, ssSess.author),
-                        audioToOpus(ssSess.audioBuffer, { maxSeconds: 10, inputExt: ssSess.audioExt || 'ogg' })
-                    ]);
-                    await sendSoundSticker(Furina, m.chat, {
-                        sticker: stickerBuf,
-                        audio: audioRes.audio,
-                        durationMs: audioRes.durationMs,
-                        quoted: m
-                    });
-                    global.db.users[m.sender].limit = lim - 1;
-                    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
-                } catch (e) {
-                    console.error('[STIKERSUARA SESSION ERR]', e?.stack || e?.message || e);
-                    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
-                    await replyFurina(`❌ Gagal memproses stiker suara: ${e?.message || 'Terjadi kesalahan.'}`);
-                }
-                return;
-            }
-        }
     }
 }
 
