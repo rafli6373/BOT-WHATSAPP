@@ -51,6 +51,19 @@ const { AplynCallnode } = require('./lib/bugs/callbug');
 const { bulldozernew } = require('./lib/bugs/bull');
 const { delayinvis } = require('./lib/bugs/delay');
 const RemoveBG = require('./fitur/removebg');
+const {
+  installSoundStickerCodec,
+  hasAudioStream,
+  audioToOpus,
+  imageToStaticWebp512,
+  imageToAnimatedWebp512,
+  videoToSoundStickerAssets,
+  textToOpusAudio,
+  generateAiStickerImage,
+  sendSoundSticker,
+  sendAiSticker
+} = require('./lib/soundSticker');
+installSoundStickerCodec();
 const { kusonime } = require('./fitur/kusonime')
 const CreateImg = require('./lib/createimg')
 const TrueCaller = require('./lib/truecaller')
@@ -57941,27 +57954,41 @@ case 'sticker': {
     const quoted = m.quoted || m
     const quotedMessage = quoted.msg || quoted.m || quoted
     const mime = quotedMessage.mimetype || quotedMessage.mimeType || ''
+    const selfMsg = m.msg || m
+    const selfMime = selfMsg.mimetype || selfMsg.mimeType || ''
+    const qMsg = m.quoted ? (m.quoted.msg || m.quoted.m || m.quoted) : null
+    const qMime = qMsg ? (qMsg.mimetype || qMsg.mimeType || '') : ''
+    const argRaw = (text || '').trim()
+    const argLower = argRaw.toLowerCase()
 
-  if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 }
+    if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 }
 
-  let biaya = 1
+    let biaya = 1
     let limitUser = Number(global.db.users[m.sender].limit) || 0
 
-  if (limitUser < biaya) {
-    return replyFurina(`❌ Limit kamu tidak cukup!
+    if (limitUser < biaya) {
+        return replyFurina(`❌ Limit kamu tidak cukup!
 
 💳 Limit dibutuhkan : ${biaya}
 📊 Limit kamu : ${limitUser}`)
-  }
-
-    if (!quotedMessage.mimetype && !quotedMessage.mimeType) {
-        return replyFurina(`Kirim atau balas gambar/video dengan caption ${prefix + command}.\nDurasi video maksimal 11 detik.`)
     }
 
-  try {
-        const downloadStickerMedia = async () => {
-            const candidates = [quoted.fakeObj, quoted]
-            if (typeof quoted.download === 'function') candidates.push({ download: quoted.download })
+    if (!mime && !selfMime) {
+        return replyFurina(
+            `Kirim atau balas gambar/video dengan caption *${prefix + command}*.\n\n` +
+            `✨ *Fitur Tambahan:*\n` +
+            `• Video bersuara otomatis jadi *Stiker Suara* (ketik *${prefix + command} bisu* untuk tanpa suara)\n` +
+            `• Balas gambar/stiker + *${prefix + command} suara <teks>* untuk stiker suara TTS\n` +
+            `• Kirim gambar dengan caption *${prefix + command}* sambil balas VN/audio\n` +
+            `• Durasi video maksimal 15 detik.`
+        )
+    }
+
+    try {
+        const downloadMediaFrom = async (targetObj) => {
+            if (!targetObj) throw new Error('Target media tidak ditemukan')
+            const candidates = [targetObj.fakeObj, targetObj].filter(Boolean)
+            if (typeof targetObj.download === 'function') candidates.push({ download: targetObj.download })
 
             for (const candidate of candidates) {
                 try {
@@ -57977,41 +58004,407 @@ case 'sticker': {
             throw new Error('Media tidak dapat didownload dari pesan')
         }
 
-    if (/image/.test(mime)) {
-            let media = await downloadStickerMedia()
+        const stickerPack = global.packname || 'Furina'
+        const stickerAuthor = global.author || 'Furina Bot'
+
+        // Mode gabungan 1: Kirim gambar dengan caption .s sambil membalas audio/VN -> Stiker Suara
+        if (/image|webp/i.test(selfMime) && /audio/i.test(qMime)) {
+            await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {})
+            const [imgBuf, audBuf] = await Promise.all([
+                downloadMediaFrom(m),
+                downloadMediaFrom(m.quoted)
+            ])
+            const [stickerBuf, audioRes] = await Promise.all([
+                imageToAnimatedWebp512(imgBuf, { motion: 'float', packname: stickerPack, author: stickerAuthor }),
+                audioToOpus(audBuf, { maxSeconds: 10, inputExt: 'ogg' })
+            ])
+            await sendSoundSticker(Furina, m.chat, {
+                sticker: stickerBuf,
+                audio: audioRes.audio,
+                durationMs: audioRes.durationMs,
+                quoted: m
+            })
+            global.db.users[m.sender].limit = limitUser - biaya
+            await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+            break
+        }
+
+        // Mode gabungan 2: Gambar / stiker + ".s suara <teks>" atau ".s sound <teks>" -> Stiker Suara TTS
+        const soundTextMatch = argRaw.match(/^(?:suara|sound)\s+(.+)$/is)
+        if (soundTextMatch && /image|webp/i.test(mime)) {
+            let ttsInput = soundTextMatch[1].trim()
+            let lang = 'id'
+            const langMatch = ttsInput.match(/^\[([a-zA-Z-]{2,5})\]\s*(.+)$/s)
+            if (langMatch) {
+                lang = langMatch[1].toLowerCase()
+                ttsInput = langMatch[2].trim()
+            }
+            await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {})
+            const imgBuf = await downloadMediaFrom(quoted)
+            const [stickerBuf, audioRes] = await Promise.all([
+                imageToAnimatedWebp512(imgBuf, { motion: 'float', packname: stickerPack, author: stickerAuthor }),
+                textToOpusAudio(ttsInput, { lang, maxSeconds: 10 })
+            ])
+            await sendSoundSticker(Furina, m.chat, {
+                sticker: stickerBuf,
+                audio: audioRes.audio,
+                durationMs: audioRes.durationMs,
+                quoted: m
+            })
+            global.db.users[m.sender].limit = limitUser - biaya
+            await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+            break
+        }
+
+        if (/image/.test(mime)) {
+            let media = await downloadMediaFrom(quoted)
             await Furina.sendImageAsSticker(m.chat, media, m, {
-                packname: global.packname || 'Furina',
-                author: global.author || 'Furina Bot'
+                packname: stickerPack,
+                author: stickerAuthor
             })
 
             global.db.users[m.sender].limit = limitUser - biaya
 
-    } else if (/video/.test(mime)) {
+        } else if (/video/.test(mime)) {
             const seconds = Number(quotedMessage.seconds || quotedMessage.duration || 0)
-      if (seconds > 11) {
-                return replyFurina(`Durasi video terlalu panjang (${seconds} detik). Maksimal 11 detik.`)
-      }
+            if (seconds > 15) {
+                return replyFurina(`Durasi video terlalu panjang (${seconds} detik). Maksimal 15 detik.`)
+            }
 
-    let media = await downloadStickerMedia()
-      await Furina.sendVideoAsSticker(m.chat, media, m, {
-        packname: global.packname || 'Furina',
-        author: global.author || 'Furina Bot'
-      })
+            const forceSilent = /^(bisu|nosound|mute|silent|-bisu|-nosound|--nosound)$/i.test(argLower)
+            let media = await downloadMediaFrom(quoted)
+            const videoHasAudio = !forceSilent && await hasAudioStream(media, 'mp4').catch(() => false)
+
+            if (videoHasAudio) {
+                try {
+                    await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {})
+                    const assets = await videoToSoundStickerAssets(media, {
+                        maxSeconds: 10,
+                        packname: stickerPack,
+                        author: stickerAuthor
+                    })
+                    await sendSoundSticker(Furina, m.chat, {
+                        sticker: assets.sticker,
+                        audio: assets.audio,
+                        durationMs: assets.durationMs,
+                        quoted: m
+                    })
+                    global.db.users[m.sender].limit = limitUser - biaya
+                    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+                    break
+                } catch (soundErr) {
+                    console.warn('[STICKER SOUND FALLBACK]', soundErr?.message || soundErr)
+                }
+            }
+
+            await Furina.sendVideoAsSticker(m.chat, media, m, {
+                packname: stickerPack,
+                author: stickerAuthor
+            })
 
             global.db.users[m.sender].limit = limitUser - biaya
 
-    } else {
-            return replyFurina(`Format ${mime || 'media'} belum didukung. Kirim gambar atau video maksimal 11 detik.`)
-    }
+        } else {
+            return replyFurina(`Format ${mime || 'media'} belum didukung. Kirim gambar atau video maksimal 15 detik.`)
+        }
 
-  } catch (e) {
+    } catch (e) {
         console.error('[STICKER ERROR]', {
             command,
             mime,
             error: e?.stack || e?.message || e
         })
         return replyFurina(`❌ Gagal membuat stiker${e?.message ? `: ${e.message}` : '.'}`)
-  }
+    }
+}
+break
+
+case 'stikersuara':
+case 'stickersuara':
+case 'soundsticker':
+case 'sstiker':
+case 'stikersound': {
+    const quoted = m.quoted || m
+    const quotedMessage = quoted.msg || quoted.m || quoted
+    const mime = quotedMessage.mimetype || quotedMessage.mimeType || ''
+    const selfMsg = m.msg || m
+    const selfMime = selfMsg.mimetype || selfMsg.mimeType || ''
+    const qMsg = m.quoted ? (m.quoted.msg || m.quoted.m || m.quoted) : null
+    const qMime = qMsg ? (qMsg.mimetype || qMsg.mimeType || '') : ''
+
+    if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 }
+
+    const biaya = 1
+    const limitUser = Number(global.db.users[m.sender].limit) || 0
+
+    if (limitUser < biaya) {
+        return replyFurina(`❌ Limit kamu tidak cukup!
+
+💳 Limit dibutuhkan : ${biaya}
+📊 Limit kamu : ${limitUser}`)
+    }
+
+    const helpMsg =
+        `🔊 *STIKER SUARA WHATSAPP*\n` +
+        `_(Kompatibel Android, iOS & WhatsApp Web)_\n\n` +
+        `📌 *Cara Pakai (3 Mode):*\n` +
+        `1️⃣ *Dari Video:*\n` +
+        `   Kirim / balas video bersuara (maks 15 detik) dengan *${prefix + command}*\n\n` +
+        `2️⃣ *Dari Gambar / Stiker + Teks (TTS):*\n` +
+        `   Balas gambar/stiker lalu ketik:\n` +
+        `   *${prefix + command} halo semuanya!*\n` +
+        `   _(Opsional bahasa: *${prefix + command} [en] hello guys* / *[ja] konnichiwa*)_\n` +
+        `   _(Opsional gerak: *-float*, *-bounce*, *-goyang*, *-putar*)_\n\n` +
+        `3️⃣ *Gabung Gambar + Audio / VN:*\n` +
+        `   Balas pesan Audio/VN sambil kirim gambar dengan caption *${prefix + command}*\n\n` +
+        `💡 *Tips:* Fitur ini juga terintegrasi langsung di *${prefix}s* / *${prefix}stiker*!`
+
+    if ((!mime && !selfMime) || /^(help|menu)$/i.test((text || '').trim())) {
+        return replyFurina(helpMsg)
+    }
+
+    const downloadMediaFrom = async (targetObj) => {
+        if (!targetObj) throw new Error('Target media tidak ditemukan')
+        const candidates = [targetObj.fakeObj, targetObj].filter(Boolean)
+        if (typeof targetObj.download === 'function') candidates.push({ download: targetObj.download })
+
+        for (const candidate of candidates) {
+            try {
+                const media = candidate.download
+                    ? await candidate.download()
+                    : await Furina.downloadMediaMessage(candidate)
+                if (Buffer.isBuffer(media) && media.length > 100) return media
+            } catch (error) {
+                console.error('[STIKERSUARA DOWNLOAD]', error?.message || error)
+            }
+        }
+        throw new Error('Media tidak dapat didownload dari pesan')
+    }
+
+    const stickerPack = global.packname || 'Furina'
+    const stickerAuthor = global.author || 'Furina Bot'
+
+    // Parse optional motion flag from text
+    let rawPrompt = (text || '').trim()
+    let motion = 'float'
+    const motionMap = {
+        '-bounce': 'bounce', '-lompat': 'bounce',
+        '-goyang': 'goyang', '-wobble': 'goyang', '-shake': 'goyang',
+        '-putar': 'putar', '-spin': 'putar',
+        '-zoom': 'zoom', '-pulse': 'zoom',
+        '-float': 'float'
+    }
+    rawPrompt = rawPrompt
+        .split(/\s+/)
+        .filter((tok) => {
+            const mapped = motionMap[tok.toLowerCase()]
+            if (mapped) {
+                motion = mapped
+                return false
+            }
+            return true
+        })
+        .join(' ')
+        .trim()
+
+    try {
+        await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {})
+
+        // Mode 3: Kirim gambar sambil membalas audio/VN
+        if (/image|webp/i.test(selfMime) && /audio/i.test(qMime)) {
+            const [imgBuf, audBuf] = await Promise.all([
+                downloadMediaFrom(m),
+                downloadMediaFrom(m.quoted)
+            ])
+            const [stickerBuf, audioRes] = await Promise.all([
+                imageToAnimatedWebp512(imgBuf, { motion, packname: stickerPack, author: stickerAuthor }),
+                audioToOpus(audBuf, { maxSeconds: 10, inputExt: 'ogg' })
+            ])
+            await sendSoundSticker(Furina, m.chat, {
+                sticker: stickerBuf,
+                audio: audioRes.audio,
+                durationMs: audioRes.durationMs,
+                quoted: m
+            })
+            global.db.users[m.sender].limit = limitUser - biaya
+            await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+            break
+        }
+
+        // Mode 1: Video bersuara
+        if (/video/i.test(mime)) {
+            const seconds = Number(quotedMessage.seconds || quotedMessage.duration || 0)
+            if (seconds > 15) {
+                return replyFurina(`❌ Durasi video terlalu panjang (${seconds} detik). Maksimal 15 detik.`)
+            }
+            const videoBuf = await downloadMediaFrom(quoted)
+            const hasAud = await hasAudioStream(videoBuf, 'mp4')
+            if (!hasAud) {
+                return replyFurina(`❌ Video ini tidak memiliki suara/audio.\nGunakan *${prefix}s* untuk membuat stiker animasi biasa.`)
+            }
+            const assets = await videoToSoundStickerAssets(videoBuf, {
+                maxSeconds: 10,
+                packname: stickerPack,
+                author: stickerAuthor
+            })
+            await sendSoundSticker(Furina, m.chat, {
+                sticker: assets.sticker,
+                audio: assets.audio,
+                durationMs: assets.durationMs,
+                quoted: m
+            })
+            global.db.users[m.sender].limit = limitUser - biaya
+            await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+            break
+        }
+
+        // Mode 2: Gambar / stiker + teks TTS
+        if (/image|webp/i.test(mime)) {
+            if (!rawPrompt) {
+                return replyFurina(
+                    `❌ Masukkan teks suara untuk gambar/stiker ini!\n\n` +
+                    `Contoh: *${prefix + command} halo semuanya*\n` +
+                    `Atau balas audio/VN sambil kirim gambar dengan caption *${prefix + command}*.`
+                )
+            }
+            let lang = 'id'
+            let ttsText = rawPrompt
+            const langMatch = ttsText.match(/^\[([a-zA-Z-]{2,5})\]\s*(.+)$/s)
+            if (langMatch) {
+                lang = langMatch[1].toLowerCase()
+                ttsText = langMatch[2].trim()
+            }
+            const imgBuf = await downloadMediaFrom(quoted)
+            const [stickerBuf, audioRes] = await Promise.all([
+                imageToAnimatedWebp512(imgBuf, { motion, packname: stickerPack, author: stickerAuthor }),
+                textToOpusAudio(ttsText, { lang, maxSeconds: 10 })
+            ])
+            await sendSoundSticker(Furina, m.chat, {
+                sticker: stickerBuf,
+                audio: audioRes.audio,
+                durationMs: audioRes.durationMs,
+                quoted: m
+            })
+            global.db.users[m.sender].limit = limitUser - biaya
+            await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+            break
+        }
+
+        return replyFurina(helpMsg)
+    } catch (e) {
+        console.error('[STIKERSUARA ERROR]', e?.stack || e?.message || e)
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
+        return replyFurina(`❌ Gagal membuat stiker suara: ${e?.message || 'Terjadi kesalahan.'}`)
+    }
+}
+break
+
+case 'stikerai':
+case 'stickerai':
+case 'aistiker':
+case 'aisticker':
+case 'stikermeta': {
+    if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 }
+
+    const biaya = 2
+    const limitUser = Number(global.db.users[m.sender].limit) || 0
+
+    if (limitUser < biaya) {
+        return replyFurina(`❌ Limit kamu tidak cukup!
+
+💳 Limit dibutuhkan : ${biaya}
+📊 Limit kamu : ${limitUser}`)
+    }
+
+    const rawInput = (text || '').trim()
+    if (!rawInput || /^(help|menu)$/i.test(rawInput)) {
+        return replyFurina(
+            `✨ *STIKER AI BERGERAK & STATIS*\n\n` +
+            `Buat stiker AI langsung dari teks (background transparan & bisa langsung disimpan ke Favorit WA!)\n\n` +
+            `📌 *Cara Pakai:*\n` +
+            `• *${prefix + command} kucing lucu pakai kacamata*\n` +
+            `  _(Default: Stiker AI bergerak halus & transparan)_\n` +
+            `• *${prefix + command} robot keren -diam*\n` +
+            `  _(Mode statis / tidak bergerak)_\n` +
+            `• *${prefix + command} anime senyum -goyang*\n` +
+            `  _(Pilihan gerak: *-float*, *-bounce*, *-goyang*, *-putar*, *-zoom*)_\n` +
+            `• *${prefix + command} naga api -bg*\n` +
+            `  _(Pertahankan background asli)_\n\n` +
+            `💳 *Biaya:* ${biaya} Limit\n` +
+            `⭐ *Simpan Stiker:* Ketuk stiker yang dikirim lalu pilih *Tambahkan ke Favorit*!`
+        )
+    }
+
+    let isAnimated = true
+    let removeBg = true
+    let motion = 'float'
+
+    const motionFlags = {
+        '-bounce': 'bounce', '-lompat': 'bounce',
+        '-goyang': 'goyang', '-wobble': 'goyang', '-shake': 'goyang',
+        '-putar': 'putar', '-spin': 'putar',
+        '-zoom': 'zoom', '-pulse': 'zoom',
+        '-float': 'float'
+    }
+
+    const cleanPrompt = rawInput
+        .split(/\s+/)
+        .filter((tok) => {
+            const lower = tok.toLowerCase()
+            if (lower === '-diam' || lower === '-static' || lower === '--static') {
+                isAnimated = false
+                return false
+            }
+            if (lower === '-bg' || lower === '-withbg' || lower === '--bg') {
+                removeBg = false
+                return false
+            }
+            if (motionFlags[lower]) {
+                motion = motionFlags[lower]
+                isAnimated = true
+                return false
+            }
+            return true
+        })
+        .join(' ')
+        .trim()
+
+    if (!cleanPrompt) {
+        return replyFurina(`❌ Deskripsi stiker tidak boleh kosong!\nContoh: *${prefix + command} kucing lucu pakai kacamata*`)
+    }
+
+    try {
+        await Furina.sendMessage(m.chat, { react: { text: '🎨', key: m.key } }).catch(() => {})
+
+        const stickerPack = global.packname || 'Furina AI'
+        const stickerAuthor = global.author || 'Furina Bot'
+
+        const { imageBuffer } = await generateAiStickerImage(cleanPrompt, { removeBg })
+        const webpSticker = isAnimated
+            ? await imageToAnimatedWebp512(imageBuffer, {
+                motion,
+                packname: stickerPack,
+                author: stickerAuthor
+            })
+            : await imageToStaticWebp512(imageBuffer, {
+                packname: stickerPack,
+                author: stickerAuthor
+            })
+
+        await sendAiSticker(Furina, m.chat, {
+            sticker: webpSticker,
+            isAnimated,
+            isAiSticker: true,
+            quoted: m
+        })
+
+        global.db.users[m.sender].limit = limitUser - biaya
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+    } catch (e) {
+        console.error('[STIKERAI ERROR]', e?.stack || e?.message || e)
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
+        return replyFurina(`❌ Gagal membuat stiker AI: ${e?.message || 'Terjadi kesalahan.'}`)
+    }
 }
 break
 case 'quotes':

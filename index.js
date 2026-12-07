@@ -58,6 +58,8 @@ const colors = require('colors')
 const { start } = require('./lib/spinner')
 const { uncache, nocache, checkVersionUpdate } = require('./lib/loader')
 const { imageToWebp, videoToWebp, writeExifImg, writeExifVid } = require('./lib/exif')
+const { installSoundStickerCodec } = require('./lib/soundSticker')
+installSoundStickerCodec()
 const { smsg, isUrl, generateMessageTag, getBuffer, getSizeMedia, fetchJson, await, sleep, reSize } = require('./lib/myfunc')
 
 const prefix = '.'
