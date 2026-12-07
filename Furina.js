@@ -56422,49 +56422,73 @@ case 'ytmp4': {
     try {
       Furina.sendMessage(m.chat, { react: { text: '⌛', key: m.key } })
 
-      const { ytmp4 } = require('./fitur/youtubedl')
-      const res = await ytmp4(url, quality)
+      const { getYtmp4Providers } = require('./fitur/youtubedl')
+      const providers = getYtmp4Providers(url, quality)
+      let res = null
+      let lastProviderErr = null
 
-      if (!res || !res.downloadUrl) {
-          Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } })
-          return replyFurina('Duh, servernya lagi error nih, gagal dapet link! Coba lagi nanti ya!')
+      for (const provider of providers) {
+        try {
+          const candidate = await provider.fetch()
+          if (!candidate || !candidate.downloadUrl) {
+            throw new Error(`Link download kosong dari ${provider.name}`)
+          }
+
+          // Bersihkan sisa file jika percobaan provider sebelumnya gagal di tengah download
+          for (const f of [tmpFile, tmpAudioFile, fixedFile]) {
+            try { if (fs.existsSync(f)) fs.unlinkSync(f) } catch {}
+          }
+
+          if (candidate.audioUrl) {
+            await Promise.all([
+              downloadToFile(candidate.downloadUrl, tmpFile),
+              downloadToFile(candidate.audioUrl, tmpAudioFile)
+            ])
+            const audioCodecArgs = candidate.audioIsM4a ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k']
+            try {
+              await runFfmpegArgs([
+                '-y', '-hide_banner', '-loglevel', 'error',
+                '-i', tmpFile, '-i', tmpAudioFile,
+                '-c:v', 'copy', ...audioCodecArgs,
+                '-movflags', '+faststart', '-shortest',
+                fixedFile
+              ])
+            } catch {
+              await runFfmpegArgs([
+                '-y', '-hide_banner', '-loglevel', 'error',
+                '-i', tmpFile, '-i', tmpAudioFile,
+                '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
+                '-movflags', '+faststart', '-shortest',
+                fixedFile
+              ])
+            }
+          } else {
+            await downloadToFile(candidate.downloadUrl, tmpFile)
+            try {
+              await runFfmpegArgs([
+                '-y', '-hide_banner', '-loglevel', 'error',
+                '-i', tmpFile, '-c', 'copy', '-movflags', '+faststart',
+                fixedFile
+              ])
+            } catch {
+              fs.copyFileSync(tmpFile, fixedFile)
+            }
+          }
+
+          if (!fs.existsSync(fixedFile) || fs.statSync(fixedFile).size < 1000) {
+            throw new Error(`Hasil video dari ${provider.name} tidak valid`)
+          }
+
+          res = candidate
+          break
+        } catch (provErr) {
+          lastProviderErr = provErr
+          console.warn(`[YTMP4] Provider ${provider.name} gagal:`, provErr?.message || provErr)
+        }
       }
 
-      if (res.audioUrl) {
-        // Download video HD + audio original secara paralel lalu mux cepat ke MP4
-        await Promise.all([
-          downloadToFile(res.downloadUrl, tmpFile),
-          downloadToFile(res.audioUrl, tmpAudioFile)
-        ])
-        const audioCodecArgs = res.audioIsM4a ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k']
-        try {
-          await runFfmpegArgs([
-            '-y', '-hide_banner', '-loglevel', 'error',
-            '-i', tmpFile, '-i', tmpAudioFile,
-            '-c:v', 'copy', ...audioCodecArgs,
-            '-movflags', '+faststart', '-shortest',
-            fixedFile
-          ])
-        } catch {
-          await runFfmpegArgs([
-            '-y', '-hide_banner', '-loglevel', 'error',
-            '-i', tmpFile, '-i', tmpAudioFile,
-            '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
-            '-movflags', '+faststart', '-shortest',
-            fixedFile
-          ])
-        }
-      } else {
-        await downloadToFile(res.downloadUrl, tmpFile)
-        try {
-          await runFfmpegArgs([
-            '-y', '-hide_banner', '-loglevel', 'error',
-            '-i', tmpFile, '-c', 'copy', '-movflags', '+faststart',
-            fixedFile
-          ])
-        } catch {
-          fs.copyFileSync(tmpFile, fixedFile)
-        }
+      if (!res) {
+        throw lastProviderErr || new Error('Semua server video gagal')
       }
 
       global.db.users[m.sender].limit = limitUser - biaya

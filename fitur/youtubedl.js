@@ -3,6 +3,15 @@
 const axios = require('axios')
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+const YTDL_TECH_BASE = 'https://ytdownloader.tech'
+const YTDL_TECH_HEADERS = {
+  'Content-Type': 'application/json',
+  'User-Agent': UA,
+  Origin: YTDL_TECH_BASE,
+  Referer: `${YTDL_TECH_BASE}/`
+}
+
+const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function extractVideoId(inputUrl) {
   const raw = String(inputUrl || '').trim()
@@ -46,9 +55,208 @@ async function getYoutubeTitle(url) {
   }
 }
 
+// ============================================================================
+// PROVIDER 1: ytdownloader.tech (Proxied CDN - works on all VPS / Pterodactyl)
+// ============================================================================
+
+function extractYtdlTechFileUrl(viewObj) {
+  if (!viewObj || typeof viewObj !== 'object') return null
+  if (typeof viewObj.url === 'string' && /^https?:\/\//.test(viewObj.url)) return viewObj.url
+  if (typeof viewObj.saveUrl === 'string' && viewObj.saveUrl) {
+    return viewObj.saveUrl.startsWith('http') ? viewObj.saveUrl : `${YTDL_TECH_BASE}${viewObj.saveUrl}`
+  }
+  if (typeof viewObj.token === 'string' && viewObj.token) {
+    return `${YTDL_TECH_BASE}/api/file?token=${encodeURIComponent(viewObj.token)}`
+  }
+  return null
+}
+
+async function resolveYtdlTech(watchUrl) {
+  const { data } = await axios.post(
+    `${YTDL_TECH_BASE}/api/resolve`,
+    { url: watchUrl },
+    { headers: YTDL_TECH_HEADERS, timeout: 25000 }
+  )
+  if (!data || !data.videoId) {
+    throw new Error(data?.error || 'ytdownloader.tech resolve gagal')
+  }
+  return data
+}
+
+async function prepareYtdlTechJob(body, deadlineMs = 60000) {
+  const { data: prep } = await axios.post(
+    `${YTDL_TECH_BASE}/api/prepare`,
+    body,
+    { headers: YTDL_TECH_HEADERS, timeout: 25000 }
+  )
+  if (prep?.status === 'ready') {
+    const u = extractYtdlTechFileUrl(prep)
+    if (u) return u
+  }
+  const jobId = prep?.job
+  if (!jobId) throw new Error(prep?.error || 'ytdownloader.tech tidak mengembalikan job')
+
+  const endAt = Date.now() + deadlineMs
+  while (Date.now() < endAt) {
+    await delay(2500)
+    const { data: poll } = await axios.get(
+      `${YTDL_TECH_BASE}/api/prepare?job=${encodeURIComponent(jobId)}`,
+      { headers: YTDL_TECH_HEADERS, timeout: 20000 }
+    )
+    if (poll?.status === 'ready') {
+      const u = extractYtdlTechFileUrl(poll)
+      if (u) return u
+    }
+    if (poll?.status === 'error' || poll?.status === 'failed') {
+      throw new Error(poll?.error || 'ytdownloader.tech prepare gagal')
+    }
+  }
+  throw new Error('ytdownloader.tech prepare timeout')
+}
+
+async function ytdownloaderTechMP4(url, quality = '720') {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const targetH = Number(String(quality).replace(/[^0-9]/g, '')) || 720
+  const data = await resolveYtdlTech(watchUrl)
+  const title = data.title || (await getYoutubeTitle(watchUrl))
+  const thumbnail = buildThumbnail(watchUrl)
+
+  const videos = Array.isArray(data.video) ? data.video : []
+  if (!videos.length) throw new Error('ytdownloader.tech tidak menemukan stream video')
+
+  // Exact match -> highest <= targetH -> lowest available
+  let chosen = videos.find((v) => Number(v.height) === targetH)
+  if (!chosen) {
+    const belowOrEq = videos.filter((v) => Number(v.height) <= targetH).sort((a, b) => Number(b.height) - Number(a.height))
+    chosen = belowOrEq[0] || videos.slice().sort((a, b) => Number(a.height) - Number(b.height))[0]
+  }
+
+  const fmtId = String(chosen.formatId || chosen.height)
+  const preView = data.prepared?.views?.[`video:${fmtId}`]
+  let downloadUrl = preView?.status === 'ready' ? extractYtdlTechFileUrl(preView) : null
+
+  if (!downloadUrl) {
+    downloadUrl = await prepareYtdlTechJob({
+      videoId: data.videoId,
+      formatId: fmtId,
+      media: 'video',
+      title
+    })
+  }
+
+  return {
+    title,
+    downloadUrl,
+    audioUrl: null,
+    audioIsM4a: false,
+    thumbnail,
+    quality: String(chosen.height || quality),
+    source: 'ytdownloader.tech'
+  }
+}
+
+async function ytdownloaderTechMP3(url) {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const data = await resolveYtdlTech(watchUrl)
+  const title = data.title || (await getYoutubeTitle(watchUrl))
+  const thumbnail = buildThumbnail(watchUrl)
+
+  const fmtId = String(data.mp3?.formatId || data.m4a?.formatId || '140')
+  const preView = data.prepared?.views?.[`audio:${fmtId}`] || data.prepared?.views?.[`m4a:${fmtId}`]
+  let downloadUrl = preView?.status === 'ready' ? extractYtdlTechFileUrl(preView) : null
+
+  if (!downloadUrl) {
+    downloadUrl = await prepareYtdlTechJob({
+      videoId: data.videoId,
+      formatId: fmtId,
+      media: 'audio',
+      title,
+      artist: data.channel || ''
+    })
+  }
+
+  return {
+    title,
+    downloadUrl,
+    thumbnail,
+    source: 'ytdownloader.tech'
+  }
+}
+
+// ============================================================================
+// PROVIDER 2: api-faa.my.id (Proxied fallback)
+// ============================================================================
+
+async function faaMP4(url, quality = '720') {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const titleFallback = await getYoutubeTitle(watchUrl)
+  const { data } = await axios.get(
+    `https://api-faa.my.id/faa/ytmp4?url=${encodeURIComponent(watchUrl)}&quality=${encodeURIComponent(quality)}`,
+    { timeout: 45000, headers: { 'User-Agent': UA } }
+  )
+  const dlUrl = data?.result?.download_url || data?.result?.url || data?.result?.mp4
+  if (!data?.status || !dlUrl) {
+    throw new Error(data?.message || 'Faa ytmp4 gagal')
+  }
+  const rawTitle = data.result?.title
+  const cleanTitle = rawTitle && !/^Video\s+[a-zA-Z0-9_-]{11}$/.test(rawTitle) ? rawTitle : titleFallback
+  return {
+    title: cleanTitle,
+    downloadUrl: dlUrl,
+    audioUrl: null,
+    audioIsM4a: false,
+    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
+    quality: String(data.result?.quality || '360'),
+    source: 'faa'
+  }
+}
+
+async function faaMP3(url) {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const titleFallback = await getYoutubeTitle(watchUrl)
+  const { data } = await axios.get(
+    `https://api-faa.my.id/faa/ytmp3?url=${encodeURIComponent(watchUrl)}`,
+    { timeout: 45000, headers: { 'User-Agent': UA } }
+  )
+  const dlUrl = data?.result?.mp3 || data?.result?.download_url || data?.result?.url
+  if (!data?.status || !dlUrl) {
+    throw new Error(data?.message || 'Faa ytmp3 gagal')
+  }
+  const rawTitle = data.result?.title
+  const cleanTitle = rawTitle && !/^Video\s+[a-zA-Z0-9_-]{11}$/.test(rawTitle) ? rawTitle : titleFallback
+  return {
+    title: cleanTitle,
+    downloadUrl: dlUrl,
+    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
+    source: 'faa'
+  }
+}
+
+async function nexrayMP3(url) {
+  const watchUrl = normalizeYoutubeUrl(url)
+  const titleFallback = await getYoutubeTitle(watchUrl)
+  const { data } = await axios.get(
+    `https://api.nexray.eu.cc/downloader/ytmp3?url=${encodeURIComponent(watchUrl)}`,
+    { timeout: 30000, headers: { 'User-Agent': UA } }
+  )
+  const dlUrl = data?.result?.url || data?.result?.download_url
+  if (!data?.status || !dlUrl) {
+    throw new Error(data?.error || 'Nexray ytmp3 gagal')
+  }
+  return {
+    title: data.result?.title || titleFallback,
+    downloadUrl: dlUrl,
+    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
+    source: 'nexray'
+  }
+}
+
+// ============================================================================
+// PROVIDER 3 (Last Resort): Clipto (direct googlevideo streams - may 403 on some VPS)
+// ============================================================================
+
 function parseHeight(media) {
   if (Number.isFinite(media?.height) && Number.isFinite(media?.width)) {
-    // For vertical Shorts (e.g. 720x1280 or 1080x1920), YouTube labels resolution by the shorter edge
     return Math.min(media.width, media.height)
   }
   const label = String(media?.qualityLabel || media?.quality || media?.label || '')
@@ -64,12 +272,10 @@ function pickBestOriginalAudio(medias) {
     let score = 0
     const mime = String(m.mimeType || '')
     const track = m.audioTrack || {}
-    // Strongly prefer original / default audio track over YouTube auto-dubbed tracks
     if (track.audioIsDefault === true) score += 10000
     if (track.isAutoDubbed === true) score -= 5000
     if (track.audioIsDefault === false && !track.isAutoDubbed) score -= 1000
     if (/original/i.test(String(track.displayName || ''))) score += 2000
-    // Prefer M4A (AAC/mp4a) so FFmpeg can stream-copy straight into MP4 container
     if (/mp4a/i.test(mime) || m.itag === 140 || m.itag === 139) score += 500
     else if (/opus/i.test(mime) || m.itag === 251) score += 200
     score += Math.min(Number(m.averageBitrate || m.bitrate || 0) / 1000, 320)
@@ -107,7 +313,6 @@ async function cliptoMP4(url, quality = '720') {
   const title = data.title || (await getYoutubeTitle(watchUrl))
   const thumbnail = data.thumbnail || buildThumbnail(watchUrl)
 
-  // 1. Check muxed MP4 stream (contains both video + audio, usually itag 18 = 360p or itag 22 = 720p)
   const muxedStreams = medias.filter(
     (m) =>
       m &&
@@ -129,7 +334,6 @@ async function cliptoMP4(url, quality = '720') {
     }
   }
 
-  // 2. Pick best H.264 (avc1) adaptive MP4 video stream matching target resolution (or closest <= target, else lowest available)
   const h264Streams = medias
     .filter(
       (m) =>
@@ -160,7 +364,6 @@ async function cliptoMP4(url, quality = '720') {
     }
   }
 
-  // 3. Fallback to any available muxed MP4 stream (e.g. 360p itag 18)
   if (muxedStreams.length) {
     const chosen = muxedStreams[0]
     return {
@@ -175,66 +378,6 @@ async function cliptoMP4(url, quality = '720') {
   }
 
   throw new Error('Tidak ada stream MP4 valid di Clipto')
-}
-
-async function faaMP4(url, quality = '720') {
-  const watchUrl = normalizeYoutubeUrl(url)
-  const titleFallback = await getYoutubeTitle(watchUrl)
-  const { data } = await axios.get(
-    `https://api-faa.my.id/faa/ytmp4?url=${encodeURIComponent(watchUrl)}&quality=${encodeURIComponent(quality)}`,
-    { timeout: 45000, headers: { 'User-Agent': UA } }
-  )
-  const dlUrl = data?.result?.download_url || data?.result?.url || data?.result?.mp4
-  if (!data?.status || !dlUrl) {
-    throw new Error(data?.message || 'Faa ytmp4 gagal')
-  }
-  return {
-    title: data.result?.title || titleFallback,
-    downloadUrl: dlUrl,
-    audioUrl: null,
-    audioIsM4a: false,
-    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
-    quality: String(data.result?.quality || quality),
-    source: 'faa'
-  }
-}
-
-async function faaMP3(url) {
-  const watchUrl = normalizeYoutubeUrl(url)
-  const titleFallback = await getYoutubeTitle(watchUrl)
-  const { data } = await axios.get(
-    `https://api-faa.my.id/faa/ytmp3?url=${encodeURIComponent(watchUrl)}`,
-    { timeout: 45000, headers: { 'User-Agent': UA } }
-  )
-  const dlUrl = data?.result?.mp3 || data?.result?.download_url || data?.result?.url
-  if (!data?.status || !dlUrl) {
-    throw new Error(data?.message || 'Faa ytmp3 gagal')
-  }
-  return {
-    title: data.result?.title || titleFallback,
-    downloadUrl: dlUrl,
-    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
-    source: 'faa'
-  }
-}
-
-async function nexrayMP3(url) {
-  const watchUrl = normalizeYoutubeUrl(url)
-  const titleFallback = await getYoutubeTitle(watchUrl)
-  const { data } = await axios.get(
-    `https://api.nexray.eu.cc/downloader/ytmp3?url=${encodeURIComponent(watchUrl)}`,
-    { timeout: 30000, headers: { 'User-Agent': UA } }
-  )
-  const dlUrl = data?.result?.url || data?.result?.download_url
-  if (!data?.status || !dlUrl) {
-    throw new Error(data?.error || 'Nexray ytmp3 gagal')
-  }
-  return {
-    title: data.result?.title || titleFallback,
-    downloadUrl: dlUrl,
-    thumbnail: data.result?.thumbnail || buildThumbnail(watchUrl),
-    source: 'nexray'
-  }
 }
 
 async function cliptoMP3(url) {
@@ -254,8 +397,17 @@ async function cliptoMP3(url) {
    MAIN FUNCTIONS
 ========================= */
 
+function getYtmp4Providers(url, quality = '720') {
+  return [
+    { name: 'ytdownloader.tech', fetch: () => ytdownloaderTechMP4(url, quality) },
+    { name: 'faa', fetch: () => faaMP4(url, quality) },
+    { name: 'clipto', fetch: () => cliptoMP4(url, quality) }
+  ]
+}
+
 async function ytmp3(url) {
   const providers = [
+    () => ytdownloaderTechMP3(url),
     () => faaMP3(url),
     () => nexrayMP3(url),
     () => cliptoMP3(url)
@@ -273,20 +425,16 @@ async function ytmp3(url) {
 }
 
 async function ytmp4(url, quality = '720') {
-  const providers = [
-    () => cliptoMP4(url, quality),
-    () => faaMP4(url, quality)
-  ]
   let lastErr
-  for (const fn of providers) {
+  for (const p of getYtmp4Providers(url, quality)) {
     try {
-      return await fn()
+      return await p.fetch()
     } catch (e) {
       lastErr = e
-      console.warn('[YTMP4 FALLBACK]', e?.message || e)
+      console.warn(`[YTMP4 FALLBACK ${p.name}]`, e?.message || e)
     }
   }
   throw new Error(`Semua server video gagal: ${lastErr?.message || 'unknown'}`)
 }
 
-module.exports = { ytmp3, ytmp4, extractVideoId, normalizeYoutubeUrl }
+module.exports = { ytmp3, ytmp4, getYtmp4Providers, extractVideoId, normalizeYoutubeUrl }
