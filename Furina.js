@@ -173,6 +173,31 @@ if (!fs.existsSync(autoGempaFile)) {
 let autoGempaGroups = JSON.parse(fs.readFileSync(autoGempaFile, 'utf-8'))
 let autoGempaCronStarted = false
 let autoGempaPollRunning = false
+let latestMainSocket = null
+
+function rememberMainSocket(sock) {
+    if (sock && !sock.isJadibot) {
+        latestMainSocket = sock
+    }
+}
+
+function getActiveMainSocket() {
+    const candidates = [global.Furina, latestMainSocket]
+    for (const sock of candidates) {
+        if (!sock || sock.isJadibot) continue
+        const state = sock.ws?.readyState
+        if (state === 1 || (state === undefined && sock.user?.id)) {
+            return sock
+        }
+    }
+    return null
+}
+
+function isConnectionClosedErr(err) {
+    const code = err?.output?.statusCode || err?.statusCode
+    const msg = String(err?.message || err?.output?.payload?.message || '')
+    return code === 428 || /Connection Closed/i.test(msg)
+}
 
 function saveAutoGempaGroups() {
     fs.writeFileSync(autoGempaFile, JSON.stringify(autoGempaGroups, null, 2))
@@ -209,7 +234,7 @@ function formatGempaMessage(gempa) {
         `_Sumber: BMKG Indonesia_`
 }
 
-async function sendAutoGempa(Furina, groupId, gempa) {
+async function sendAutoGempa(sock, groupId, gempa) {
     const textGempa = formatGempaMessage(gempa)
     if (gempa.Shakemap) {
         const shakemapUrl = `https://data.bmkg.go.id/DataMKG/TEWS/${gempa.Shakemap}`
@@ -218,19 +243,21 @@ async function sendAutoGempa(Furina, groupId, gempa) {
                 responseType: 'arraybuffer',
                 timeout: 15000
             })
-            await Furina.sendMessage(groupId, {
+            await sock.sendMessage(groupId, {
                 image: Buffer.from(imageResponse.data),
                 caption: textGempa
             })
             return
         } catch (error) {
-            console.error(`[Auto Gempa] Gagal mengirim shakemap ke ${groupId}:`, error)
+            if (isConnectionClosedErr(error)) throw error
+            console.error(`[Auto Gempa] Gagal mengirim shakemap ke ${groupId}:`, error?.message || error)
         }
     }
-    await Furina.sendMessage(groupId, { text: textGempa })
+    await sock.sendMessage(groupId, { text: textGempa })
 }
 
-function startAutoGempa(Furina) {
+function startAutoGempa(sock) {
+    rememberMainSocket(sock)
     if (autoGempaCronStarted) return
     autoGempaCronStarted = true
     cron.schedule('*/1 * * * *', async () => {
@@ -239,22 +266,31 @@ function startAutoGempa(Furina) {
             .filter(groupId => autoGempaGroups[groupId]?.enabled)
         if (groupIds.length === 0) return
 
+        const activeSock = getActiveMainSocket()
+        if (!activeSock) return
+
         autoGempaPollRunning = true
         try {
             const gempa = await fetchLatestGempa()
             const gempaId = getGempaId(gempa)
             for (const groupId of groupIds) {
                 if (autoGempaGroups[groupId].lastEventId === gempaId) continue
+                const currentSock = getActiveMainSocket()
+                if (!currentSock) break
                 try {
-                    await sendAutoGempa(Furina, groupId, gempa)
+                    await sendAutoGempa(currentSock, groupId, gempa)
                     autoGempaGroups[groupId].lastEventId = gempaId
                     saveAutoGempaGroups()
                 } catch (error) {
-                    console.error(`[Auto Gempa] Gagal mengirim notifikasi ke ${groupId}:`, error)
+                    if (isConnectionClosedErr(error)) {
+                        console.warn(`[Auto Gempa] Socket sedang reconnect, tunda pengiriman ke ${groupId}.`)
+                        break
+                    }
+                    console.error(`[Auto Gempa] Gagal mengirim notifikasi ke ${groupId}:`, error?.message || error)
                 }
             }
         } catch (error) {
-            console.error('[Auto Gempa] Gagal mengambil data BMKG:', error)
+            console.error('[Auto Gempa] Gagal mengambil data BMKG:', error?.message || error)
         } finally {
             autoGempaPollRunning = false
         }
@@ -610,7 +646,8 @@ let autosahurData = JSON.parse(fs.readFileSync(autosahurFile, 'utf-8'))
 
 let sahurCronStarted = false
 
-function startAutoSahur(Furina) {
+function startAutoSahur(sock) {
+    rememberMainSocket(sock)
     if (sahurCronStarted) return
     sahurCronStarted = true
 
@@ -619,9 +656,13 @@ function startAutoSahur(Furina) {
             let groups = Object.keys(autosahurData)
 
             if (groups.length === 0) return
+            const activeSock = getActiveMainSocket()
+            if (!activeSock) return
 
             for (let groupId of groups) {
-                await Furina.sendMessage(groupId, {
+                const currentSock = getActiveMainSocket()
+                if (!currentSock) break
+                await currentSock.sendMessage(groupId, {
                     audio: {
                         url: 'https://c.termai.cc/a103/Rk9YWBB.mp3'
                     },

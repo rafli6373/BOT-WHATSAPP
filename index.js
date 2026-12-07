@@ -283,6 +283,9 @@ try{
                 clearSocketHealthTimers()
                 activeSocket = null
             }
+            if (global.Furina === Furina) {
+                global.Furina = null
+            }
 			let reason = new Boom(lastDisconnect?.error)?.output.statusCode
 			if (reason === DisconnectReason.badSession) {
                 console.log(color(`[AUTH] Terjadi badSession / masalah handshake (${reason}). Menghubungkan ulang tanpa menghapus sesi...`, 'yellow'));
@@ -318,6 +321,7 @@ try{
         socketStarting = false
             reconnectDelayMs = 5000
             activeSocket = Furina
+            global.Furina = Furina
             clearSocketHealthTimers()
             console.log('WhatsApp terhubung; bot siap menerima pesan.')
             socketWatchdogTimer = setInterval(() => {
@@ -330,6 +334,7 @@ try{
                     clearSocketHealthTimers()
                     console.error(`[Watchdog] Socket WhatsApp tidak aktif (state ${readyState}); reconnect.`)
                     activeSocket = null
+                    if (global.Furina === Furina) global.Furina = null
                     try { Furina.ws.close() } catch {}
                     scheduleReconnect('socket-not-open')
                 }
