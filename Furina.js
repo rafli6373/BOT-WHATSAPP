@@ -6442,23 +6442,43 @@ if (!isCmd && !m.isGroup) {
 // ============================================================================
 // SESI 2-LANGKAH STIKER SUARA (Visual -> Kirim Aset Suara -> Proses Otomatis)
 // ============================================================================
-if (!isCmd && global.soundStickerSession) {
+const isRealCmd = isCmd && Boolean(command);
+if (!isRealCmd && global.soundStickerSession) {
     const ssNow = Date.now();
     const SS_TTL = 3 * 60 * 1000;
     for (const [k, v] of Object.entries(global.soundStickerSession)) {
         if (!v || ssNow - (v.createdAt || 0) > SS_TTL) delete global.soundStickerSession[k];
     }
 
-    const ssKey = `${m.chat}::${m.sender}`;
-    const ssSess = global.soundStickerSession[ssKey];
+    const ssNormJid = (j) => String(j || '').replace(/:\d+(?=@)/, '').trim().toLowerCase();
+    const ssSenderIds = [...new Set([
+        m.sender,
+        m.participant,
+        m.key?.participant,
+        m.key?.senderPn
+    ].map(ssNormJid).filter(Boolean))];
+
+    let ssKey = `${m.chat}::${ssNormJid(m.sender)}`;
+    let ssSess = global.soundStickerSession[ssKey];
+    if (!ssSess) {
+        // Fallback match hanya jika chat sama DAN salah satu ID pengirim (PN/LID) sama persis dengan pembuat sesi
+        for (const [k, v] of Object.entries(global.soundStickerSession)) {
+            if (v && v.chat === m.chat && Array.isArray(v.ownerIds) && v.ownerIds.some((id) => ssSenderIds.includes(id))) {
+                ssKey = k;
+                ssSess = v;
+                break;
+            }
+        }
+    }
+
     if (ssSess) {
-        const ssText = String(body || '').trim().toLowerCase();
+        const ssText = String(m.body || m.text || '').trim().toLowerCase();
         const ssSelfMsg = m.msg || m;
         const ssSelfMime = ssSelfMsg.mimetype || ssSelfMsg.mimeType || '';
         const ssSelfFile = ssSelfMsg.fileName || '';
-        const ssIsAudioMsg = /audio/i.test(ssSelfMime) || /\.(mp3|ogg|opus|m4a|wav|aac|flac)$/i.test(ssSelfFile);
-        const ssIsVideoMsg = /video/i.test(ssSelfMime) || /\.(mp4|mov|mkv|webm|gif)$/i.test(ssSelfFile);
-        const ssIsVisualMsg = /image|webp|video/i.test(ssSelfMime) || /\.(gif|mp4|mov|webm|png|jpe?g|webp)$/i.test(ssSelfFile);
+        const ssIsAudioMsg = m.mtype === 'audioMessage' || /audio/i.test(ssSelfMime) || /\.(mp3|ogg|opus|m4a|wav|aac|flac)$/i.test(ssSelfFile);
+        const ssIsVideoMsg = m.mtype === 'videoMessage' || /video/i.test(ssSelfMime) || /\.(mp4|mov|mkv|webm|gif)$/i.test(ssSelfFile);
+        const ssIsVisualMsg = m.mtype === 'imageMessage' || m.mtype === 'stickerMessage' || ssIsVideoMsg || /image|webp|video/i.test(ssSelfMime) || /\.(gif|mp4|mov|webm|png|jpe?g|webp)$/i.test(ssSelfFile);
 
         const ssDownload = async (targetObj) => {
             if (!targetObj) throw new Error('Media tidak ditemukan');
@@ -6488,8 +6508,8 @@ if (!isCmd && global.soundStickerSession) {
             const ssQMsg = m.quoted ? (m.quoted.msg || m.quoted.m || m.quoted) : null;
             const ssQMime = ssQMsg ? (ssQMsg.mimetype || ssQMsg.mimeType || '') : '';
             const ssQFile = ssQMsg ? (ssQMsg.fileName || '') : '';
-            const ssQIsAudio = /audio/i.test(ssQMime) || /\.(mp3|ogg|opus|m4a|wav|aac|flac)$/i.test(ssQFile);
-            const ssQIsVideo = /video/i.test(ssQMime) || /\.(mp4|mov|mkv|webm)$/i.test(ssQFile);
+            const ssQIsAudio = m.quoted?.mtype === 'audioMessage' || /audio/i.test(ssQMime) || /\.(mp3|ogg|opus|m4a|wav|aac|flac)$/i.test(ssQFile);
+            const ssQIsVideo = m.quoted?.mtype === 'videoMessage' || /video/i.test(ssQMime) || /\.(mp4|mov|mkv|webm)$/i.test(ssQFile);
             const ssUseQuotedAudio = /^(lanjut|pakai|ini|ok|gas)$/i.test(ssText) && (ssQIsAudio || ssQIsVideo);
 
             // Shortcut: ketik "lanjut" / "pakai" (tanpa reply audio lain) jika video sudah punya audio bawaan
@@ -6534,12 +6554,16 @@ if (!isCmd && global.soundStickerSession) {
                     return;
                 }
                 try {
+                    console.log(`[STIKERSUARA] Memproses langkah 2 (audio) untuk ${m.sender} di ${m.chat} (mtype=${m.mtype}, mime=${ssSelfMime || ssQMime})`);
                     await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {});
                     const audTarget = ssUseQuotedAudio ? m.quoted : m;
                     const audIsVid = ssUseQuotedAudio ? ssQIsVideo : ssIsVideoMsg;
                     const audFile = ssUseQuotedAudio ? ssQFile : ssSelfFile;
+                    const audMime = ssUseQuotedAudio ? ssQMime : ssSelfMime;
                     const audBuf = await ssDownload(audTarget);
-                    const extHint = audIsVid ? 'mp4' : ((audFile.split('.').pop() || 'ogg').toLowerCase());
+                    const extHint = audIsVid
+                        ? 'mp4'
+                        : (/mpeg|mp3/i.test(audMime) ? 'mp3' : (/mp4|m4a|aac/i.test(audMime) ? 'm4a' : ((audFile.split('.').pop() || 'ogg').toLowerCase())));
                     const hasAud = await hasAudioStream(audBuf, extHint);
                     if (!hasAud) {
                         await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
@@ -6582,6 +6606,7 @@ if (!isCmd && global.soundStickerSession) {
                 }
                 delete global.soundStickerSession[ssKey];
                 try {
+                    console.log(`[STIKERSUARA] Memproses langkah 2 (visual) untuk ${m.sender} di ${m.chat} (mtype=${m.mtype}, mime=${ssSelfMime})`);
                     await Furina.sendMessage(m.chat, { react: { text: '🔊', key: m.key } }).catch(() => {});
                     const visBuf = await ssDownload(m);
                     const [stickerBuf, audioRes] = await Promise.all([
@@ -6607,7 +6632,7 @@ if (!isCmd && global.soundStickerSession) {
     }
 }
 
-if (!isCmd) return
+if (!isRealCmd) return
 switch (command) {
     case 'bayar': {
         if (!DinzTheCreator) return replyFurina(mess.only.owner)
@@ -58207,11 +58232,15 @@ case 'sticker': {
 
         // Mode 2 langkah: ".s suara" / ".s sound" -> simpan visual/audio ke sesi lalu tunggu pasangannya
         if (/^(suara|sound|audio)$/i.test(argLower)) {
-            const ssKey = `${m.chat}::${m.sender}`
+            const normJid = (j) => String(j || '').replace(/:\d+(?=@)/, '').trim().toLowerCase()
+            const ownerIds = [...new Set([m.sender, m.participant, m.key?.participant, m.key?.senderPn].map(normJid).filter(Boolean))]
+            const ssKey = `${m.chat}::${normJid(m.sender)}`
             if (isAudioTarget(mime, fileName)) {
                 const audBuf = await downloadMediaFrom(quoted)
-                const audExt = (fileName.split('.').pop() || 'ogg').toLowerCase()
+                const audExt = /mpeg|mp3/i.test(mime) ? 'mp3' : (/mp4|m4a|aac/i.test(mime) ? 'm4a' : ((fileName.split('.').pop() || 'ogg').toLowerCase()))
                 global.soundStickerSession[ssKey] = {
+                    chat: m.chat,
+                    ownerIds,
                     step: 'awaiting_visual',
                     audioBuffer: audBuf,
                     audioExt: audExt,
@@ -58223,7 +58252,7 @@ case 'sticker': {
                 return replyFurina(
                     `✅ *Aset suara diterima!*\n` +
                     `Sekarang kirim *Video / GIF / Gambar / Stiker* yang ingin dipasangi suara ini.\n\n` +
-                    `⏳ Berlaku 3 menit • Ketik *batal* untuk membatalkan.`
+                    `🔒 Hanya memproses kiriman dari kamu • ⏳ Berlaku 3 menit • Ketik *batal* untuk batal.`
                 )
             }
             if (isVisualTarget(mime, fileName)) {
@@ -58234,6 +58263,8 @@ case 'sticker': {
                 const visBuf = await downloadMediaFrom(quoted)
                 const visHasAud = /video/i.test(mime) && await hasAudioStream(visBuf, 'mp4').catch(() => false)
                 global.soundStickerSession[ssKey] = {
+                    chat: m.chat,
+                    ownerIds,
                     step: 'awaiting_audio',
                     visualBuffer: visBuf,
                     visualMime: mime,
@@ -58248,7 +58279,7 @@ case 'sticker': {
                     `✅ *Visual diterima!*\n` +
                     `Sekarang kirim *aset suaranya* (VN / Audio / MP3 / Video untuk diambil suaranya).\n\n` +
                     (visHasAud ? `💡 Atau ketik *lanjut* untuk langsung memakai suara asli video ini.\n` : '') +
-                    `⏳ Berlaku 3 menit • Ketik *batal* untuk membatalkan.`
+                    `🔒 Hanya memproses kiriman dari kamu • ⏳ Berlaku 3 menit • Ketik *batal* untuk batal.`
                 )
             }
         }
@@ -58355,10 +58386,17 @@ case 'stikersound': {
 📊 Limit kamu : ${limitUser}`)
     }
 
-    const ssKey = `${m.chat}::${m.sender}`
+    const normJid = (j) => String(j || '').replace(/:\d+(?=@)/, '').trim().toLowerCase()
+    const ownerIds = [...new Set([m.sender, m.participant, m.key?.participant, m.key?.senderPn].map(normJid).filter(Boolean))]
+    const ssKey = `${m.chat}::${normJid(m.sender)}`
     const argTrim = (text || '').trim()
 
     if (/^(batal|cancel|stop)$/i.test(argTrim)) {
+        for (const [k, v] of Object.entries(global.soundStickerSession || {})) {
+            if (v && v.chat === m.chat && Array.isArray(v.ownerIds) && v.ownerIds.some((id) => ownerIds.includes(id))) {
+                delete global.soundStickerSession[k]
+            }
+        }
         delete global.soundStickerSession[ssKey]
         return replyFurina('❌ Sesi pembuatan stiker suara dibatalkan.')
     }
@@ -58448,12 +58486,14 @@ case 'stikersound': {
         // Langkah 1 (Audio dulu): user kirim/balas Audio/VN -> simpan & minta kirim visual
         if (isAudioTarget(mime, fileName)) {
             const audBuf = await downloadMediaFrom(quoted)
-            const audExt = (fileName.split('.').pop() || 'ogg').toLowerCase()
+            const audExt = /mpeg|mp3/i.test(mime) ? 'mp3' : (/mp4|m4a|aac/i.test(mime) ? 'm4a' : ((fileName.split('.').pop() || 'ogg').toLowerCase()))
             const hasAud = await hasAudioStream(audBuf, audExt)
             if (!hasAud) {
                 return replyFurina('❌ File audio tidak valid atau tidak memiliki suara.')
             }
             global.soundStickerSession[ssKey] = {
+                chat: m.chat,
+                ownerIds,
                 step: 'awaiting_visual',
                 audioBuffer: audBuf,
                 audioExt: audExt,
@@ -58462,10 +58502,11 @@ case 'stikersound': {
                 author: stickerAuthor,
                 createdAt: Date.now()
             }
+            console.log(`[STIKERSUARA] Sesi langkah 1 (audio) disimpan: key=${ssKey}, ownerIds=[${ownerIds.join(',')}]`)
             return replyFurina(
                 `✅ *Aset suara diterima!*\n` +
                 `Sekarang kirim *Video / GIF / Gambar / Stiker* yang ingin dipasangi suara ini.\n\n` +
-                `⏳ Berlaku 3 menit • Ketik *batal* untuk membatalkan.`
+                `🔒 Hanya memproses kiriman dari kamu • ⏳ Berlaku 3 menit • Ketik *batal* untuk batal.`
             )
         }
 
@@ -58479,6 +58520,8 @@ case 'stikersound': {
             const visHasAud = /video/i.test(mime) && await hasAudioStream(visBuf, 'mp4').catch(() => false)
 
             global.soundStickerSession[ssKey] = {
+                chat: m.chat,
+                ownerIds,
                 step: 'awaiting_audio',
                 visualBuffer: visBuf,
                 visualMime: mime,
@@ -58489,12 +58532,13 @@ case 'stikersound': {
                 author: stickerAuthor,
                 createdAt: Date.now()
             }
+            console.log(`[STIKERSUARA] Sesi langkah 1 (visual) disimpan: key=${ssKey}, ownerIds=[${ownerIds.join(',')}]`)
 
             return replyFurina(
                 `✅ *Visual diterima!*\n` +
                 `Sekarang kirim *aset suaranya* (VN / Audio / MP3 / Video untuk diambil suaranya) — langsung kirim tanpa perlu ketik command lagi.\n\n` +
                 (visHasAud ? `💡 Atau ketik *lanjut* jika ingin langsung memakai audio asli video ini.\n` : '') +
-                `⏳ Berlaku 3 menit • Ketik *batal* untuk membatalkan.`
+                `🔒 Hanya memproses kiriman dari kamu • ⏳ Berlaku 3 menit • Ketik *batal* untuk batal.`
             )
         }
 
