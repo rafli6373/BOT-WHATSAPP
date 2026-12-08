@@ -343,6 +343,14 @@ const {
     applyGdriveAuthInput,
     checkGdriveStatus
 } = require('./scrape/gdrive');
+// AI Video Clipper (All-In-One Sosmed + Video WA -> Carousel 9:16 & 1:1)
+const {
+    createAiClips,
+    cleanupJobDir,
+    parseAiclipArgs,
+    formatTime: formatAiclipTime
+} = require('./lib/aiclip');
+if (!global._activeAiclipJobs) global._activeAiclipJobs = new Set();
 let autouploud = JSON.parse(fs.existsSync('./database/autouploud.json') ? fs.readFileSync('./database/autouploud.json') : '[]')
 // Counter upload per grup: { groupId: { foto: 0, video: 0 } }
 const _gdriveCounter = {};
@@ -32446,6 +32454,7 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}tomp3
 │⦿ 〔 _${prefix}toimg
 │⦿ 〔 _${prefix}sticker
+│⦿ 〔 _${prefix}aiclip <9:16|1:1> <link/reply>
 │⦿ 〔 _${prefix}ssweb
 │⦿ 〔 _${prefix}runtime
 ◣──────────❈
@@ -58822,6 +58831,222 @@ case 'stikersound': {
         console.error('[STIKERSUARA ERROR]', e?.stack || e?.message || e)
         await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
         return replyFurina(`❌ Gagal memproses stiker suara: ${e?.message || 'Terjadi kesalahan.'}`)
+    }
+}
+break
+case 'aiclip':
+case 'autoclip':
+case 'clipai':
+case 'videoclip': {
+    const parsed = parseAiclipArgs(text)
+    const selfMsg = m.msg || m
+    const selfMime = selfMsg.mimetype || selfMsg.mimeType || ''
+    const qMsg = m.quoted ? (m.quoted.msg || m.quoted.m || m.quoted) : null
+    const qMime = qMsg ? (qMsg.mimetype || qMsg.mimeType || '') : ''
+    const isSelfVideo = /video/i.test(selfMime)
+    const isQuotedVideo = /video/i.test(qMime)
+    const hasVideoMedia = isSelfVideo || isQuotedVideo
+
+    const helpMsg =
+        `🎬 *AI VIDEO CLIPPER (9:16 & 1:1)*\n` +
+        `_(Gratis • All-In-One Sosmed & Video WA • Hasil Carousel Geser Kanan-Kiri)_\n\n` +
+        `📌 *Cara Pakai:*\n` +
+        `1️⃣ *Pakai Link Sosmed (YouTube / TikTok / IG / FB / Threads / Pinterest / X):*\n` +
+        `   • *${prefix + command} 9:16 <link>* _(Vertikal Shorts/Reels/TikTok)_\n` +
+        `   • *${prefix + command} 1:1 <link>* _(Kotak Feed IG/FB/WA)_\n` +
+        `2️⃣ *Pakai Video WA:*\n` +
+        `   • Kirim atau reply video dengan caption *${prefix + command} 9:16* atau *${prefix + command} 1:1*\n\n` +
+        `⚙️ *Opsi Tambahan (bisa digabung urutan bebas):*\n` +
+        `• *blur* → Video utuh + latar blur _(default: crop penuh)_\n` +
+        `• *nosub* → Matikan subtitle otomatis\n` +
+        `• *2 / 3 / 4 / 5* → Tentukan jumlah klip _(default: 2-3 klip carousel)_\n` +
+        `• *00:30-01:00* → Potong manual sesuai detik _(bisa lebih dari satu pakai koma)_\n\n` +
+        `💡 *Contoh:*\n` +
+        `• *${prefix + command} 9:16 https://youtu.be/xxxxx*\n` +
+        `• *${prefix + command} 1:1 blur 3 https://vt.tiktok.com/xxxxx*`
+
+    if ((!parsed.url && !hasVideoMedia) || /^(help|menu)$/i.test((text || '').trim())) {
+        return replyFurina(helpMsg)
+    }
+
+    if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 }
+    const biaya = 2
+    const limitUser = Number(global.db.users[m.sender].limit) || 0
+    if (limitUser < biaya) {
+        return replyFurina(`❌ Limit kamu tidak cukup!\n\n💳 Limit dibutuhkan : ${biaya}\n📊 Limit kamu : ${limitUser}`)
+    }
+
+    const userLockKey = String(m.sender || '').replace(/:\d+(?=@)/, '')
+    if (global._activeAiclipJobs.has(userLockKey)) {
+        return replyFurina('⏳ AI Clip kamu sebelumnya masih diproses. Tunggu sebentar sampai selesai ya!')
+    }
+    if (global._activeAiclipJobs.size >= 2) {
+        return replyFurina('⏳ Antrean proses AI Clip sedang penuh (maks 2 proses bersamaan agar server lancar). Coba lagi beberapa saat ya!')
+    }
+
+    global._activeAiclipJobs.add(userLockKey)
+    let jobDir = null
+
+    try {
+        await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {})
+
+        let videoBuffer = null
+        if (!parsed.url && hasVideoMedia) {
+            const targetObj = isSelfVideo ? m : m.quoted
+            const dlCandidates = [targetObj?.fakeObj, targetObj].filter(Boolean)
+            if (typeof targetObj?.download === 'function') dlCandidates.push({ download: () => targetObj.download() })
+            for (const cand of dlCandidates) {
+                try {
+                    const buf = typeof cand.download === 'function'
+                        ? await cand.download()
+                        : await Furina.downloadMediaMessage(cand)
+                    if (Buffer.isBuffer(buf) && buf.length > 1000) {
+                        videoBuffer = buf
+                        break
+                    }
+                } catch {}
+            }
+            if (!videoBuffer) {
+                throw new Error('Gagal mengunduh video dari pesan WhatsApp. Coba kirim ulang videonya.')
+            }
+        }
+
+        const modeText = parsed.fitMode === 'blur' ? 'Blur Background' : 'Smart Crop'
+        await replyFurina(
+            `⏳ *Sedang memproses AI Clip...*\n` +
+            `📐 *Ukuran:* ${parsed.ratio} (${modeText})\n` +
+            `📥 *Sumber:* ${parsed.url ? 'Link Sosmed (All-In-One)' : 'Video WhatsApp'}\n` +
+            `🗂️ _File sementara di \`temp/aiclip/\` akan otomatis dihapus setelah terkirim._`
+        )
+
+        const result = await createAiClips({
+            url: parsed.url,
+            videoBuffer,
+            ratio: parsed.ratio,
+            fitMode: parsed.fitMode,
+            withSubtitles: parsed.withSubtitles,
+            clipCount: parsed.clipCount,
+            manualRanges: parsed.manualRanges
+        })
+        jobDir = result.jobDir
+
+        const clips = result.clips || []
+        if (clips.length === 0) {
+            throw new Error('Tidak ada klip yang berhasil dibuat.')
+        }
+
+        // Kirim sebagai Carousel (geser kanan ↔ kiri, sama seperti .pinterest & .ttsearch) jika >= 2 klip
+        let sentCarousel = false
+        if (clips.length >= 2) {
+            try {
+                const cards = []
+                for (let i = 0; i < clips.length; i++) {
+                    const clip = clips[i]
+                    const vidBuf = fs.readFileSync(clip.filePath)
+                    const videoData = await prepareWAMessageMedia(
+                        { video: vidBuf, mimetype: 'video/mp4' },
+                        { upload: Furina.waUploadToServer }
+                    )
+
+                    const cardBody =
+                        `🎬 *${clip.title}*\n` +
+                        `⏱️ *Durasi:* ${clip.startLabel} - ${clip.endLabel} (${clip.durationSec}d)\n` +
+                        `📐 *Ukuran:* ${result.ratio} (${clip.width}x${clip.height})\n` +
+                        `⭐ *Skor AI:* ${clip.score}/100${clip.subtitleBurned ? ' • 📝 Auto-Sub' : ''}\n` +
+                        `💡 _${clip.reason}_`
+
+                    const cardButtons = result.sourceUrl ? [
+                        {
+                            name: 'cta_url',
+                            buttonParamsJson: JSON.stringify({
+                                display_text: '🌐 Buka Video Asli',
+                                url: result.sourceUrl,
+                                merchant_url: result.sourceUrl
+                            })
+                        }
+                    ] : []
+
+                    cards.push({
+                        header: proto.Message.InteractiveMessage.Header.create({
+                            ...videoData,
+                            title: `🎬 Klip ${clip.index}/${clips.length} • ${result.ratio}`,
+                            subtitle: `${clip.startLabel} - ${clip.endLabel}`,
+                            hasMediaAttachment: true
+                        }),
+                        body: { text: cardBody },
+                        nativeFlowMessage: { buttons: cardButtons }
+                    })
+                }
+
+                if (cards.length > 0) {
+                    const headerText =
+                        `🎬 *AI VIDEO CLIP SELESAI!*\n\n` +
+                        `📌 *Judul:* ${result.title}\n` +
+                        `🌐 *Sumber:* ${String(result.platform || 'video').toUpperCase()} (${formatAiclipTime(result.sourceDuration)})\n` +
+                        `📐 *Ukuran:* ${result.ratio} • ${result.fitMode === 'blur' ? 'Blur Background' : 'Smart Crop'}\n` +
+                        `🧠 *Metode:* ${result.analysisMethod}\n` +
+                        `🎞️ *Jumlah Klip:* ${clips.length} klip`
+
+                    const msg = generateWAMessageFromContent(
+                        m.chat,
+                        {
+                            viewOnceMessage: {
+                                message: {
+                                    interactiveMessage: {
+                                        body: { text: headerText },
+                                        footer: { text: '⬅️ Geser kanan / kiri untuk melihat semua AI Clip ➡️' },
+                                        carouselMessage: {
+                                            cards,
+                                            messageVersion: 1
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        { quoted: m }
+                    )
+
+                    await Furina.relayMessage(m.chat, msg.message, { messageId: msg.key.id })
+                    sentCarousel = true
+                }
+            } catch (carouselErr) {
+                console.warn('[AICLIP] Carousel relay gagal, fallback kirim video satuan:', carouselErr?.message || carouselErr)
+            }
+        }
+
+        if (!sentCarousel) {
+            for (const clip of clips) {
+                const cap =
+                    `🎬 *AI VIDEO CLIP ${clips.length > 1 ? `(${clip.index}/${clips.length}) ` : ''}— ${result.ratio}*\n\n` +
+                    `📌 *Hook:* ${clip.title}\n` +
+                    `⏱️ *Bagian:* ${clip.startLabel} - ${clip.endLabel} (${clip.durationSec}d)\n` +
+                    `📐 *Ukuran:* ${result.ratio} (${clip.width}x${clip.height})${clip.subtitleBurned ? ' • 📝 Auto-Sub' : ''}\n` +
+                    `🧠 *Metode:* ${result.analysisMethod}\n` +
+                    `💡 _${clip.reason}_`
+
+                await Furina.sendMessage(
+                    m.chat,
+                    {
+                        video: fs.readFileSync(clip.filePath),
+                        mimetype: 'video/mp4',
+                        caption: cap
+                    },
+                    { quoted: m }
+                )
+            }
+        }
+
+        if (Number.isFinite(limitUser)) {
+            global.db.users[m.sender].limit = Math.max(0, limitUser - biaya)
+        }
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+    } catch (err) {
+        console.error('[AICLIP ERROR]', err?.stack || err?.message || err)
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
+        return replyFurina(`❌ Gagal membuat AI Clip:\n${err?.message || 'Terjadi kesalahan saat memproses video.'}`)
+    } finally {
+        cleanupJobDir(jobDir)
+        global._activeAiclipJobs.delete(userLockKey)
     }
 }
 break
