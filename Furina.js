@@ -337,7 +337,13 @@ let whitelist = JSON.parse(fs.readFileSync('./database/whitelist.json'))
 let sewa = JSON.parse(fs.readFileSync('./database/sewa.json'));
 let autosticker = JSON.parse(fs.readFileSync('./database/autosticker.json'))
 // Auto Upload Google Drive
-const { uploadToDrive } = require('./scrape/gdrive');
+const {
+    uploadToDrive,
+    buildAuthUrl,
+    exchangeCodeForRefreshToken,
+    setManualRefreshToken,
+    checkGdriveStatus
+} = require('./scrape/gdrive');
 let autouploud = JSON.parse(fs.existsSync('./database/autouploud.json') ? fs.readFileSync('./database/autouploud.json') : '[]')
 // Counter upload per grup: { groupId: { foto: 0, video: 0 } }
 const _gdriveCounter = {};
@@ -31892,6 +31898,9 @@ case 'allmenu': {
 │⦿ 〔 _${prefix}botmode
 │⦿ 〔 _${prefix}clearcache database/temp/session confirm
 │⦿ 〔 _${prefix}bayar <nominal>
+│⦿ 〔 _${prefix}refreshgdrive
+│⦿ 〔 _${prefix}setgdrive <token>
+│⦿ 〔 _${prefix}cekgdrive
 ◣──────────❈
 ◤─「 \`MEDIA & FILE\` 」─✦
 │⦿ 〔 _🎙️ ${prefix}addvn
@@ -33155,7 +33164,10 @@ case 'ownermenu': {
           { title: "❌ Del Video", description: "Menghapus video", id: "delvideo" },
           { title: "🚫 Block", description: "Memblokir user", id: "block" },
           { title: "✅ Unblock", description: "Membuka blokir user", id: "unblock" },
-          { title: "🏃‍♂️ Leave GC", description: "Meninggalkan grup", id: "leavegc" }
+          { title: "🏃‍♂️ Leave GC", description: "Meninggalkan grup", id: "leavegc" },
+          { title: "🔑 Refresh GDrive", description: "Perbarui token OAuth Google Drive via WA", id: "refreshgdrive" },
+          { title: "☁️ Set GDrive Token", description: "Ganti refresh token Google Drive manual", id: "setgdrive" },
+          { title: "📊 Cek GDrive", description: "Cek status & kuota token Google Drive", id: "cekgdrive" }
         ]
       },
       {
@@ -45132,6 +45144,143 @@ try { fs.unlinkSync(path.join(targetSessionDir, file)) } catch {}
 });
 replyFurina("✅ Berhasil membersihkan file pre-key di folder session!")     
 });
+}
+break
+//================================================================
+case 'refreshgdrive':
+case 'gdriveauth':
+case 'gdriveoauth': {
+    if (!DinzTheCreator) return replytolak(mess.only.owner)
+    const rawArg = (text || '').trim()
+
+    if (!rawArg) {
+        try {
+            const authUrl = buildAuthUrl()
+            return replyFurina(
+                `🔑 *REFRESH TOKEN GOOGLE DRIVE VIA WA*\n\n` +
+                `📌 *Langkah-langkah (cukup dari HP):*\n` +
+                `1️⃣ Buka link login Google di bawah ini lewat browser HP\n` +
+                `2️⃣ Login akun Google Drive → klik *Lanjutkan / Izinkan*\n` +
+                `3️⃣ Browser akan diarahkan ke \`http://localhost:3456/?code=...\` *(halaman tampil "tidak dapat dijangkau" — itu NORMAL)*\n` +
+                `4️⃣ Salin seluruh URL dari address bar browser, lalu kirim di *Chat Pribadi (PC)* ke bot:\n` +
+                `   *${prefix}refreshgdrive <tempel_url_atau_code>*\n\n` +
+                `🔗 *Link Login Google:*\n${authUrl}\n\n` +
+                `💡 *Perintah lain:*\n` +
+                `• *${prefix}setgdrive <refresh_token>* (tempel token manual di PC)\n` +
+                `• *${prefix}cekgdrive* (cek status token sekarang)`
+            )
+        } catch (err) {
+            return replyFurina(`❌ Gagal membuat link OAuth Google Drive:\n${err?.message || err}`)
+        }
+    }
+
+    if (m.isGroup) {
+        try {
+            await Furina.sendMessage(m.chat, { delete: m.key })
+        } catch {}
+        return replyFurina(`🔒 Demi keamanan kode/token Google Drive kamu, kirim *${prefix + command} <url/code>* di *Chat Pribadi (PC)* dengan bot ya!`)
+    }
+
+    try {
+        await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {})
+        const res = await exchangeCodeForRefreshToken(rawArg, { updatedBy: m.sender })
+        const usedGb = res.usageBytes ? (res.usageBytes / (1024 ** 3)).toFixed(2) : '0.00'
+        const limitGb = res.limitBytes ? (res.limitBytes / (1024 ** 3)).toFixed(2) : '∞'
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+        return replyFurina(
+            `✅ *Refresh Token Google Drive Berhasil Diperbarui!*\n\n` +
+            `👤 *Akun:* ${res.displayName}\n` +
+            `📧 *Email:* ${res.email}\n` +
+            `💾 *Penyimpanan:* ${usedGb} GB / ${limitGb} GB\n` +
+            `📂 *Disimpan di:* \`${res.source}\`\n\n` +
+            `🚀 Token baru sudah *langsung aktif tanpa perlu restart bot* dan tetap awet saat restart!`
+        )
+    } catch (err) {
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
+        return replyFurina(`❌ Gagal memperbarui token Google Drive:\n${err?.message || err}`)
+    }
+}
+break
+case 'setgdrive':
+case 'setgdrivetoken':
+case 'gdriveset': {
+    if (!DinzTheCreator) return replytolak(mess.only.owner)
+    const rawToken = (text || '').trim()
+
+    if (m.isGroup) {
+        if (rawToken) {
+            try { await Furina.sendMessage(m.chat, { delete: m.key }) } catch {}
+        }
+        return replyFurina(`🔒 Demi keamanan token Google Drive, jalankan *${prefix + command} <refresh_token>* hanya di *Chat Pribadi (PC)* dengan bot!`)
+    }
+
+    if (!rawToken) {
+        return replyFurina(
+            `☁️ *SET REFRESH TOKEN GOOGLE DRIVE MANUAL*\n\n` +
+            `Kirim refresh token Google Drive baru kamu dengan format:\n` +
+            `*${prefix + command} 1//04xxxxxxxx...*\n\n` +
+            `🔒 Bot akan memvalidasi token ke Google terlebih dahulu sebelum menyimpannya (jika salah, token lama tidak tertimpa).\n` +
+            `💡 Belum punya token baru? Ketik *${prefix}refreshgdrive* untuk login via browser HP.`
+        )
+    }
+
+    try {
+        await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {})
+        const res = await setManualRefreshToken(rawToken, { updatedBy: m.sender })
+        const usedGb = res.usageBytes ? (res.usageBytes / (1024 ** 3)).toFixed(2) : '0.00'
+        const limitGb = res.limitBytes ? (res.limitBytes / (1024 ** 3)).toFixed(2) : '∞'
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+        return replyFurina(
+            `✅ *Refresh Token Google Drive Valid & Tersimpan!*\n\n` +
+            `👤 *Akun:* ${res.displayName}\n` +
+            `📧 *Email:* ${res.email}\n` +
+            `💾 *Penyimpanan:* ${usedGb} GB / ${limitGb} GB\n` +
+            `📂 *Disimpan di:* \`${res.source}\`\n\n` +
+            `🚀 Langsung aktif tanpa restart bot!`
+        )
+    } catch (err) {
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
+        return replyFurina(`❌ Gagal menyimpan refresh token:\n${err?.message || err}`)
+    }
+}
+break
+case 'cekgdrive':
+case 'gdrivestatus':
+case 'statusgdrive': {
+    if (!DinzTheCreator) return replytolak(mess.only.owner)
+    try {
+        await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {})
+        const st = await checkGdriveStatus()
+        if (st.ok) {
+            const usedGb = st.usageBytes ? (st.usageBytes / (1024 ** 3)).toFixed(2) : '0.00'
+            const limitGb = st.limitBytes ? (st.limitBytes / (1024 ** 3)).toFixed(2) : '∞'
+            const updatedLine = st.updatedAt
+                ? `🕒 *Diperbarui:* ${moment(st.updatedAt).tz('Asia/Jakarta').format('DD/MM/YYYY HH:mm:ss')} WIB\n`
+                : ''
+            await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
+            return replyFurina(
+                `☁️ *STATUS GOOGLE DRIVE — AKTIF ✅*\n\n` +
+                `👤 *Akun:* ${st.displayName}\n` +
+                `📧 *Email:* ${st.email}\n` +
+                `💾 *Penyimpanan:* ${usedGb} GB / ${limitGb} GB\n` +
+                `🔑 *Token:* \`${st.tokenPreview}\`\n` +
+                `📂 *Sumber:* \`${st.source}\`\n` +
+                updatedLine
+            )
+        } else {
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
+            return replyFurina(
+                `☁️ *STATUS GOOGLE DRIVE — EXPIRED / ERROR ❌*\n\n` +
+                `🔑 *Token:* \`${st.tokenPreview}\`\n` +
+                `📂 *Sumber:* \`${st.source}\`\n` +
+                `⚠️ *Detail:* ${st.error}\n\n` +
+                `💡 Perbarui langsung lewat WA dengan *${prefix}refreshgdrive* atau *${prefix}setgdrive <token>* (di Chat Pribadi).`
+            )
+        }
+    } catch (err) {
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {})
+        return replyFurina(`❌ Gagal mengecek status Google Drive: ${err?.message || err}`)
+    }
 }
 break
 //================================================================

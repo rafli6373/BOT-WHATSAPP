@@ -18,3 +18,4 @@ fw_keys.json
 vault-secrets-backup.json
 credentials.json
 .env.generated
+database/gdrive_token.json

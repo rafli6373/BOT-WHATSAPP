@@ -1,20 +1,25 @@
 /**
  * gdrive.js — Upload file ke Google Drive menggunakan OAuth2 (refresh token)
- * Tidak butuh package googleapis. Cukup axios + crypto (sudah ada di bot).
- *
- * Simpan di Railway:
- *   GOOGLE_CLIENT_ID     = dari OAuth2 credentials
- *   GOOGLE_CLIENT_SECRET = dari OAuth2 credentials
- *   GOOGLE_REFRESH_TOKEN = dari script get-refresh-token.js
+ * Mendukung pembaruan refresh token langsung dari Bot WhatsApp (.refreshgdrive / .setgdrive / .cekgdrive)
+ * tanpa perlu laptop atau restart bot.
  */
 
 'use strict';
+
+const fs = require('fs');
+const path = require('path');
 const axios = require('axios');
 
 const PARENT_FOLDER_ID = '1qhuHQ_d_R657FuOgcRlSrYjERGR0h2qs';
 const TOKEN_URL        = 'https://oauth2.googleapis.com/token';
+const AUTH_URL         = 'https://accounts.google.com/o/oauth2/v2/auth';
 const UPLOAD_URL       = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
 const DRIVE_API        = 'https://www.googleapis.com/drive/v3';
+const DEFAULT_REDIRECT = 'http://localhost:3456';
+const OAUTH_SCOPE      = 'https://www.googleapis.com/auth/drive';
+
+const TOKEN_STORE_PATH = path.resolve(__dirname, '..', 'database', 'gdrive_token.json');
+const ENV_FILE_PATH    = path.resolve(__dirname, '..', '.env');
 
 // Cache access token (expires in 1 hour)
 let _tokenCache  = null;
@@ -23,20 +28,271 @@ let _tokenExpiry = 0;
 // Cache subfolder IDs
 const _subfolderCache = {};
 
+function readStoredTokenData() {
+    try {
+        if (!fs.existsSync(TOKEN_STORE_PATH)) return null;
+        const parsed = JSON.parse(fs.readFileSync(TOKEN_STORE_PATH, 'utf8'));
+        if (parsed && typeof parsed.refresh_token === 'string' && parsed.refresh_token.trim()) {
+            return parsed;
+        }
+    } catch {}
+    return null;
+}
+
+function getActiveRefreshToken() {
+    const stored = readStoredTokenData();
+    if (stored?.refresh_token) {
+        return {
+            token: stored.refresh_token.trim(),
+            source: 'database/gdrive_token.json',
+            updatedAt: stored.updatedAt || null
+        };
+    }
+    const envToken = String(process.env.GOOGLE_REFRESH_TOKEN || '').trim();
+    return {
+        token: envToken,
+        source: envToken ? '.env / Vault' : 'tidak ada',
+        updatedAt: null
+    };
+}
+
+function clearTokenCache() {
+    _tokenCache = null;
+    _tokenExpiry = 0;
+    for (const k of Object.keys(_subfolderCache)) delete _subfolderCache[k];
+}
+
+function syncLocalEnvRefreshToken(newRefreshToken) {
+    try {
+        if (!fs.existsSync(ENV_FILE_PATH)) return false;
+        const raw = fs.readFileSync(ENV_FILE_PATH, 'utf8');
+        if (/^GOOGLE_REFRESH_TOKEN=/m.test(raw)) {
+            const updated = raw.replace(/^GOOGLE_REFRESH_TOKEN=.*$/m, `GOOGLE_REFRESH_TOKEN=${newRefreshToken}`);
+            fs.writeFileSync(ENV_FILE_PATH, updated, 'utf8');
+            return true;
+        }
+    } catch {}
+    return false;
+}
+
+function saveRefreshToken(newRefreshToken, { updatedBy = '', accessToken = null } = {}) {
+    const clean = String(newRefreshToken || '').trim();
+    if (!clean) throw new Error('Refresh token tidak boleh kosong.');
+
+    fs.mkdirSync(path.dirname(TOKEN_STORE_PATH), { recursive: true });
+    const payload = {
+        refresh_token: clean,
+        updatedAt: new Date().toISOString(),
+        updatedBy: String(updatedBy || '')
+    };
+    const tmp = `${TOKEN_STORE_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, TOKEN_STORE_PATH);
+
+    // Aktifkan langsung di proses yang sedang berjalan (tanpa restart)
+    process.env.GOOGLE_REFRESH_TOKEN = clean;
+    syncLocalEnvRefreshToken(clean);
+
+    clearTokenCache();
+    if (accessToken) {
+        _tokenCache = accessToken;
+        _tokenExpiry = Date.now() + 55 * 60 * 1000;
+    }
+    return payload;
+}
+
+function getOAuthClientCreds() {
+    const clientId     = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+    const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+    if (!clientId || !clientSecret) {
+        throw new Error('GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET belum diset di .env atau Vault.');
+    }
+    return { clientId, clientSecret };
+}
+
+/** Buat URL login Google OAuth2 untuk mendapatkan authorization code baru */
+function buildAuthUrl({ redirectUri = DEFAULT_REDIRECT } = {}) {
+    const { clientId } = getOAuthClientCreds();
+    const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: OAUTH_SCOPE,
+        access_type: 'offline',
+        prompt: 'consent'
+    });
+    return `${AUTH_URL}?${params.toString()}`;
+}
+
+/** Ekstrak authorization code dari URL redirect (http://localhost:3456/?code=...) atau teks code langsung */
+function extractAuthCode(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return null;
+
+    if (/^https?:\/\//i.test(raw)) {
+        try {
+            const u = new URL(raw);
+            const code = u.searchParams.get('code');
+            if (code) return code.trim();
+        } catch {}
+    }
+
+    const qsMatch = raw.match(/[?&]code=([^&\s]+)/i);
+    if (qsMatch?.[1]) {
+        try {
+            return decodeURIComponent(qsMatch[1]).trim();
+        } catch {
+            return qsMatch[1].trim();
+        }
+    }
+
+    // Jika user menempelkan code langsung (biasanya mulai dari 4/0A... atau token panjang tanpa spasi)
+    const tokenOnly = raw.split(/\s+/)[0].trim();
+    if (tokenOnly.length >= 15) {
+        try {
+            return decodeURIComponent(tokenOnly);
+        } catch {
+            return tokenOnly;
+        }
+    }
+    return null;
+}
+
+async function fetchDriveAbout(accessToken) {
+    try {
+        const { data } = await axios.get(`${DRIVE_API}/about`, {
+            params: { fields: 'user(displayName,emailAddress),storageQuota(usage,limit)' },
+            headers: { Authorization: `Bearer ${accessToken}` },
+            timeout: 15000
+        });
+        return {
+            displayName: data?.user?.displayName || '-',
+            email: data?.user?.emailAddress || '-',
+            usageBytes: Number(data?.storageQuota?.usage || 0),
+            limitBytes: Number(data?.storageQuota?.limit || 0)
+        };
+    } catch {
+        return { displayName: '-', email: '-', usageBytes: 0, limitBytes: 0 };
+    }
+}
+
+/** Tukar authorization code dari Google OAuth menjadi refresh_token baru & simpan permanen */
+async function exchangeCodeForRefreshToken(codeOrUrl, { redirectUri = DEFAULT_REDIRECT, updatedBy = '' } = {}) {
+    const { clientId, clientSecret } = getOAuthClientCreds();
+    const code = extractAuthCode(codeOrUrl);
+    if (!code) {
+        throw new Error('Kode otorisasi Google tidak ditemukan. Pastikan kamu menyalin seluruh URL dari address bar browser setelah klik Izinkan.');
+    }
+
+    let res;
+    try {
+        res = await axios.post(TOKEN_URL, new URLSearchParams({
+            code,
+            client_id: clientId,
+            client_secret: clientSecret,
+            redirect_uri: redirectUri,
+            grant_type: 'authorization_code'
+        }).toString(), {
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            timeout: 30000
+        });
+    } catch (err) {
+        const detail = err?.response?.data
+            ? (err.response.data.error_description || err.response.data.error || JSON.stringify(err.response.data))
+            : err.message;
+        throw new Error(`Gagal menukar kode OAuth: ${detail}`);
+    }
+
+    const refreshToken = res.data?.refresh_token;
+    const accessToken  = res.data?.access_token;
+    if (!refreshToken) {
+        throw new Error('Google tidak mengembalikan refresh_token baru. Pastikan memakai link terbaru dari .refreshgdrive dan klik Izinkan.');
+    }
+
+    saveRefreshToken(refreshToken, { updatedBy, accessToken });
+    const about = accessToken ? await fetchDriveAbout(accessToken) : { displayName: '-', email: '-', usageBytes: 0, limitBytes: 0 };
+    return {
+        ok: true,
+        source: 'database/gdrive_token.json',
+        ...about
+    };
+}
+
+/** Validasi dan simpan refresh_token manual langsung dari WhatsApp */
+async function setManualRefreshToken(newRefreshToken, { updatedBy = '' } = {}) {
+    const { clientId, clientSecret } = getOAuthClientCreds();
+    const cleanToken = String(newRefreshToken || '').trim();
+    if (!cleanToken || cleanToken.length < 20) {
+        throw new Error('Format refresh token tidak valid (terlalu pendek).');
+    }
+
+    let res;
+    try {
+        res = await axios.post(TOKEN_URL, new URLSearchParams({
+            client_id: clientId,
+            client_secret: clientSecret,
+            refresh_token: cleanToken,
+            grant_type: 'refresh_token'
+        }).toString(), {
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            timeout: 30000
+        });
+    } catch (err) {
+        const detail = err?.response?.data
+            ? (err.response.data.error_description || err.response.data.error || JSON.stringify(err.response.data))
+            : err.message;
+        throw new Error(`Refresh token ditolak Google (token lama tetap dipertahankan): ${detail}`);
+    }
+
+    const accessToken = res.data?.access_token;
+    if (!accessToken) {
+        throw new Error('Google tidak mengembalikan access_token untuk refresh token ini.');
+    }
+
+    saveRefreshToken(cleanToken, { updatedBy, accessToken });
+    const about = await fetchDriveAbout(accessToken);
+    return {
+        ok: true,
+        source: 'database/gdrive_token.json',
+        ...about
+    };
+}
+
+/** Cek apakah token Google Drive yang sedang aktif valid atau expired */
+async function checkGdriveStatus() {
+    const active = getActiveRefreshToken();
+    try {
+        clearTokenCache();
+        const accessToken = await getAccessToken();
+        const about = await fetchDriveAbout(accessToken);
+        return {
+            ok: true,
+            source: active.source,
+            updatedAt: active.updatedAt,
+            tokenPreview: active.token ? `${active.token.slice(0, 8)}...${active.token.slice(-4)}` : '-',
+            ...about
+        };
+    } catch (err) {
+        return {
+            ok: false,
+            source: active.source,
+            updatedAt: active.updatedAt,
+            tokenPreview: active.token ? `${active.token.slice(0, 8)}...${active.token.slice(-4)}` : '-',
+            error: err?.message || String(err)
+        };
+    }
+}
+
 /** Ambil access token baru dari refresh token */
 async function getAccessToken() {
     if (_tokenCache && Date.now() < _tokenExpiry) return _tokenCache;
 
-    const clientId     = process.env.GOOGLE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-    const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
+    const { clientId, clientSecret } = getOAuthClientCreds();
+    const { token: refreshToken } = getActiveRefreshToken();
 
-    if (!clientId || !clientSecret || !refreshToken) {
-        throw new Error('[GDrive] GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN belum diset di .env atau Vault.');
+    if (!refreshToken) {
+        throw new Error('[GDrive] GOOGLE_REFRESH_TOKEN belum diset. Jalankan .refreshgdrive atau .setgdrive.');
     }
-
-    console.log('[GDrive] Requesting token with client_id:', clientId.slice(0, 20) + '...');
-    console.log('[GDrive] refresh_token starts with:', refreshToken.slice(0, 10) + '...');
 
     let res;
     try {
@@ -128,4 +384,12 @@ async function uploadToDrive(buffer, filename, mimeType) {
     return { ...uploadRes.data, folder: folderName };
 }
 
-module.exports = { uploadToDrive };
+module.exports = {
+    uploadToDrive,
+    getAccessToken,
+    buildAuthUrl,
+    extractAuthCode,
+    exchangeCodeForRefreshToken,
+    setManualRefreshToken,
+    checkGdriveStatus
+};
