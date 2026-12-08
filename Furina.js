@@ -58935,16 +58935,23 @@ case 'videoclip': {
             throw new Error('Tidak ada klip yang berhasil dibuat.')
         }
 
-        // Kirim sebagai Carousel (geser kanan ↔ kiri, sama seperti .pinterest & .ttsearch) jika >= 2 klip
+        // Kirim sebagai Carousel (geser kanan ↔ kiri, struktur identik dengan .pinterest & .ttsearch) jika >= 2 klip
         let sentCarousel = false
-        if (clips.length >= 2) {
+        if (clips.length >= 2 && !parsed.sendSeparate) {
             try {
                 const cards = []
                 for (let i = 0; i < clips.length; i++) {
                     const clip = clips[i]
                     const vidBuf = fs.readFileSync(clip.filePath)
                     const videoData = await prepareWAMessageMedia(
-                        { video: vidBuf, mimetype: 'video/mp4' },
+                        {
+                            video: vidBuf,
+                            mimetype: 'video/mp4',
+                            ...(clip.jpegThumbnail ? { jpegThumbnail: clip.jpegThumbnail } : {}),
+                            seconds: clip.durationSec,
+                            width: clip.width,
+                            height: clip.height
+                        },
                         { upload: Furina.waUploadToServer }
                     )
 
@@ -58953,39 +58960,29 @@ case 'videoclip': {
                         `⏱️ *Durasi:* ${clip.startLabel} - ${clip.endLabel} (${clip.durationSec}d)\n` +
                         `📐 *Ukuran:* ${result.ratio} (${clip.width}x${clip.height})\n` +
                         `⭐ *Skor AI:* ${clip.score}/100${clip.subtitleBurned ? ' • 📝 Auto-Sub' : ''}\n` +
-                        `💡 _${clip.reason}_`
-
-                    const cardButtons = result.sourceUrl ? [
-                        {
-                            name: 'cta_url',
-                            buttonParamsJson: JSON.stringify({
-                                display_text: '🌐 Buka Video Asli',
-                                url: result.sourceUrl,
-                                merchant_url: result.sourceUrl
-                            })
-                        }
-                    ] : []
+                        `💡 _${clip.reason}_` +
+                        (result.sourceUrl ? `\n\n🔗 ${result.sourceUrl}` : '')
 
                     cards.push({
                         header: proto.Message.InteractiveMessage.Header.create({
                             ...videoData,
-                            title: `🎬 Klip ${clip.index}/${clips.length} • ${result.ratio}`,
-                            subtitle: `${clip.startLabel} - ${clip.endLabel}`,
+                            title: `🎬 Klip ${clip.index} dari ${clips.length}`,
+                            subtitle: `${result.ratio} • ${clip.startLabel} - ${clip.endLabel}`,
                             hasMediaAttachment: true
                         }),
                         body: { text: cardBody },
-                        nativeFlowMessage: { buttons: cardButtons }
+                        nativeFlowMessage: { buttons: [] }
                     })
                 }
 
                 if (cards.length > 0) {
                     const headerText =
-                        `🎬 *AI VIDEO CLIP SELESAI!*\n\n` +
+                        `🎬 *AI VIDEO CLIP SELESAI!*\n` +
                         `📌 *Judul:* ${result.title}\n` +
                         `🌐 *Sumber:* ${String(result.platform || 'video').toUpperCase()} (${formatAiclipTime(result.sourceDuration)})\n` +
                         `📐 *Ukuran:* ${result.ratio} • ${result.fitMode === 'blur' ? 'Blur Background' : 'Smart Crop'}\n` +
                         `🧠 *Metode:* ${result.analysisMethod}\n` +
-                        `🎞️ *Jumlah Klip:* ${clips.length} klip`
+                        `⬅️ _Geser kanan / kiri untuk melihat semua klip (${clips.length} klip)_ ➡️`
 
                     const msg = generateWAMessageFromContent(
                         m.chat,
@@ -58994,9 +58991,8 @@ case 'videoclip': {
                                 message: {
                                     interactiveMessage: {
                                         body: { text: headerText },
-                                        footer: { text: '⬅️ Geser kanan / kiri untuk melihat semua AI Clip ➡️' },
                                         carouselMessage: {
-                                            cards,
+                                            cards: cards,
                                             messageVersion: 1
                                         }
                                     }
@@ -59007,6 +59003,7 @@ case 'videoclip': {
                     )
 
                     await Furina.relayMessage(m.chat, msg.message, { messageId: msg.key.id })
+                    console.log(`[AICLIP] Carousel terkirim (${cards.length} kartu, ${result.ratio}) ke ${m.chat}`)
                     sentCarousel = true
                 }
             } catch (carouselErr) {
