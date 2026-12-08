@@ -58857,13 +58857,15 @@ case 'videoclip': {
         `2️⃣ *Pakai Video WA:*\n` +
         `   • Kirim atau reply video dengan caption *${prefix + command} 9:16* atau *${prefix + command} 1:1*\n\n` +
         `⚙️ *Opsi Tambahan (bisa digabung urutan bebas):*\n` +
+        `• *meme* → Mode potong per adegan meme utuh (bersih tanpa subtitle)\n` +
         `• *blur* → Video utuh + latar blur _(default: crop penuh)_\n` +
-        `• *nosub* → Matikan subtitle otomatis\n` +
-        `• *2 / 3 / 4 / 5* → Tentukan jumlah klip _(default: 2-3 klip carousel)_\n` +
+        `• *satuan* → Kirim video terpisah (bukan carousel)\n` +
+        `• *nosub* / *sub* → Matikan atau paksa subtitle otomatis\n` +
+        `• *2 - 8* → Tentukan jumlah klip\n` +
         `• *00:30-01:00* → Potong manual sesuai detik _(bisa lebih dari satu pakai koma)_\n\n` +
         `💡 *Contoh:*\n` +
         `• *${prefix + command} 9:16 https://youtu.be/xxxxx*\n` +
-        `• *${prefix + command} 1:1 blur 3 https://vt.tiktok.com/xxxxx*`
+        `• *${prefix + command} 1:1 meme https://vt.tiktok.com/xxxxx*`
 
     if ((!parsed.url && !hasVideoMedia) || /^(help|menu)$/i.test((text || '').trim())) {
         return replyFurina(helpMsg)
@@ -58925,6 +58927,8 @@ case 'videoclip': {
             ratio: parsed.ratio,
             fitMode: parsed.fitMode,
             withSubtitles: parsed.withSubtitles,
+            explicitSub: parsed.explicitSub,
+            memeMode: parsed.memeMode,
             clipCount: parsed.clipCount,
             manualRanges: parsed.manualRanges
         })
@@ -58947,6 +58951,7 @@ case 'videoclip': {
                         {
                             video: vidBuf,
                             mimetype: 'video/mp4',
+                            gifPlayback: false,
                             ...(clip.jpegThumbnail ? { jpegThumbnail: clip.jpegThumbnail } : {}),
                             seconds: clip.durationSec,
                             width: clip.width,
