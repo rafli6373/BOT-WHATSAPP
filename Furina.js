@@ -58851,7 +58851,7 @@ case 'videoclip': {
         `🎬 *AI VIDEO CLIPPER (9:16 & 1:1)*\n` +
         `_(Gratis • All-In-One Sosmed & Video WA • Hasil Carousel Geser Kanan-Kiri)_\n\n` +
         `📌 *Cara Pakai:*\n` +
-        `1️⃣ *Pakai Link Sosmed (YouTube / TikTok / IG / FB / Threads / Pinterest / X):*\n` +
+        `1️⃣ *Pakai Link Sosmed (YouTube s/d 3 jam • TikTok • IG • FB • Threads • X):*\n` +
         `   • *${prefix + command} 9:16 <link>* _(Vertikal Shorts/Reels/TikTok)_\n` +
         `   • *${prefix + command} 1:1 <link>* _(Kotak Feed IG/FB/WA)_\n` +
         `2️⃣ *Pakai Video WA:*\n` +
