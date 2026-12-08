@@ -59,6 +59,7 @@ const { start } = require('./lib/spinner')
 const { uncache, nocache, checkVersionUpdate } = require('./lib/loader')
 const { imageToWebp, videoToWebp, writeExifImg, writeExifVid } = require('./lib/exif')
 const { installSoundStickerCodec } = require('./lib/soundSticker')
+const { fetchLatestWaVersion, clearWaVersionCache } = require('./lib/waVersion')
 installSoundStickerCodec()
 const { smsg, isUrl, generateMessageTag, getBuffer, getSizeMedia, fetchJson, await, sleep, reSize } = require('./lib/myfunc')
 
@@ -175,7 +176,10 @@ async function DinzID() {
 		}
 		return undefined
 	}
+    const { version: waVersion, source: waVersionSource } = await fetchLatestWaVersion()
+    console.log(color(`[WA VERSION] Menggunakan v${waVersion.join('.')} (${waVersionSource})`, 'cyan'))
     	const Furina = makeWASocket({
+        version: waVersion,
         logger: pino({ level: 'silent' }),
         printQRInTerminal: !pairingCode,
         mobile: useMobile,
@@ -309,6 +313,10 @@ try{
 			} else if (reason === DisconnectReason.timedOut) {
 				console.log("Waktu habis.. Menghubungkan ulang");
                                 scheduleReconnect('timedOut');
+			} else if (reason === 405) {
+                clearWaVersionCache();
+                console.log(color('[AUTH] Error 405 (Client Outdated); menyegarkan versi WA Web terbaru lalu menghubungkan ulang...', 'yellow'));
+                scheduleReconnect('code-405-refresh-version');
 			} else {
 			  console.log(`Kesalahan tidak diketahui: ${reason}|${connection}`)
                             scheduleReconnect(`code-${reason || 'unknown'}`);
