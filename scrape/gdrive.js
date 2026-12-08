@@ -124,14 +124,25 @@ function buildAuthUrl({ redirectUri = DEFAULT_REDIRECT } = {}) {
     return `${AUTH_URL}?${params.toString()}`;
 }
 
+function maskToken(token) {
+    const s = String(token || '').trim();
+    if (!s) return '-';
+    if (s.length <= 14) return `${s.slice(0, 4)}...`;
+    return `${s.slice(0, 10)}...${s.slice(-4)}`;
+}
+
 /** Ekstrak authorization code dari URL redirect (http://localhost:3456/?code=...) atau teks code langsung */
 function extractAuthCode(input) {
     const raw = String(input || '').trim();
     if (!raw) return null;
 
+    if (/accounts\.google\.com\/o\/oauth2/i.test(raw) && !/[?&]code=/i.test(raw)) {
+        return null;
+    }
+
     if (/^https?:\/\//i.test(raw)) {
         try {
-            const u = new URL(raw);
+            const u = new URL(raw.split(/\s+/)[0]);
             const code = u.searchParams.get('code');
             if (code) return code.trim();
         } catch {}
@@ -146,8 +157,9 @@ function extractAuthCode(input) {
         }
     }
 
-    // Jika user menempelkan code langsung (biasanya mulai dari 4/0A... atau token panjang tanpa spasi)
+    // Jika user menempelkan code langsung (biasanya mulai dari 4/0A... atau 4%2F0A...)
     const tokenOnly = raw.split(/\s+/)[0].trim();
+    if (/^https?:\/\//i.test(tokenOnly)) return null;
     if (tokenOnly.length >= 15) {
         try {
             return decodeURIComponent(tokenOnly);
@@ -156,6 +168,28 @@ function extractAuthCode(input) {
         }
     }
     return null;
+}
+
+/** Deteksi apakah input user adalah refresh token (1//...) atau redirect URL / auth code (4/...) */
+function classifyAuthInput(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return { kind: 'empty', value: '' };
+
+    // Tangani jika user menyalin baris "GOOGLE_REFRESH_TOKEN = 1//..."
+    const envMatch = raw.match(/^(?:GOOGLE_REFRESH_TOKEN\s*=\s*)?["']?(1\/\/\S+?)["']?$/i);
+    if (envMatch?.[1]) {
+        return { kind: 'refresh_token', value: envMatch[1].trim() };
+    }
+
+    if (/^1\/\//.test(raw)) {
+        return { kind: 'refresh_token', value: raw.split(/\s+/)[0].trim() };
+    }
+
+    if (/^https?:\/\//i.test(raw) || /[?&]code=/i.test(raw) || /^4(?:\/|%2F)/i.test(raw)) {
+        return { kind: 'oauth_code', value: raw };
+    }
+
+    return { kind: 'unknown', value: raw };
 }
 
 async function fetchDriveAbout(accessToken) {
@@ -179,9 +213,14 @@ async function fetchDriveAbout(accessToken) {
 /** Tukar authorization code dari Google OAuth menjadi refresh_token baru & simpan permanen */
 async function exchangeCodeForRefreshToken(codeOrUrl, { redirectUri = DEFAULT_REDIRECT, updatedBy = '' } = {}) {
     const { clientId, clientSecret } = getOAuthClientCreds();
-    const code = extractAuthCode(codeOrUrl);
+    const rawStr = String(codeOrUrl || '').trim();
+    if (/accounts\.google\.com\/o\/oauth2/i.test(rawStr) && !/[?&]code=/i.test(rawStr)) {
+        throw new Error('Itu masih link login Google, bukan link hasil redirect (http://localhost:3456/?code=...). Buka link tersebut di browser dulu, klik Izinkan, lalu salin URL setelah redirect.');
+    }
+
+    const code = extractAuthCode(rawStr);
     if (!code) {
-        throw new Error('Kode otorisasi Google tidak ditemukan. Pastikan kamu menyalin seluruh URL dari address bar browser setelah klik Izinkan.');
+        throw new Error('Kode otorisasi Google tidak ditemukan. Pastikan kamu menyalin seluruh URL dari address bar browser setelah klik Izinkan (http://localhost:3456/?...&code=...).');
     }
 
     let res;
@@ -200,7 +239,10 @@ async function exchangeCodeForRefreshToken(codeOrUrl, { redirectUri = DEFAULT_RE
         const detail = err?.response?.data
             ? (err.response.data.error_description || err.response.data.error || JSON.stringify(err.response.data))
             : err.message;
-        throw new Error(`Gagal menukar kode OAuth: ${detail}`);
+        const hint = /invalid_grant|bad request|malformed/i.test(String(detail))
+            ? ' (Kode OAuth hanya berlaku sebentar & sekali pakai — ketik .refreshgdrive lagi untuk buat link baru.)'
+            : '';
+        throw new Error(`Gagal menukar kode OAuth: ${detail}${hint}`);
     }
 
     const refreshToken = res.data?.refresh_token;
@@ -213,6 +255,8 @@ async function exchangeCodeForRefreshToken(codeOrUrl, { redirectUri = DEFAULT_RE
     const about = accessToken ? await fetchDriveAbout(accessToken) : { displayName: '-', email: '-', usageBytes: 0, limitBytes: 0 };
     return {
         ok: true,
+        mode: 'oauth_code',
+        tokenPreview: maskToken(refreshToken),
         source: 'database/gdrive_token.json',
         ...about
     };
@@ -253,9 +297,32 @@ async function setManualRefreshToken(newRefreshToken, { updatedBy = '' } = {}) {
     const about = await fetchDriveAbout(accessToken);
     return {
         ok: true,
+        mode: 'refresh_token',
+        tokenPreview: maskToken(cleanToken),
         source: 'database/gdrive_token.json',
         ...about
     };
+}
+
+/** Auto-deteksi input: terima baik refresh token (1//...) maupun redirect URL / auth code (http://localhost:3456/?code=... / 4/...) */
+async function applyGdriveAuthInput(input, { redirectUri = DEFAULT_REDIRECT, updatedBy = '', preferMode = 'auto' } = {}) {
+    const classified = classifyAuthInput(input);
+    if (classified.kind === 'empty') {
+        throw new Error('Input kosong. Kirim refresh token (1//...) atau URL redirect dari Google (http://localhost:3456/?...&code=...).');
+    }
+    if (classified.kind === 'refresh_token') {
+        return setManualRefreshToken(classified.value, { updatedBy });
+    }
+    if (classified.kind === 'oauth_code') {
+        return exchangeCodeForRefreshToken(classified.value, { redirectUri, updatedBy });
+    }
+    if (preferMode === 'refresh_token') {
+        return setManualRefreshToken(classified.value, { updatedBy });
+    }
+    if (preferMode === 'oauth_code') {
+        return exchangeCodeForRefreshToken(classified.value, { redirectUri, updatedBy });
+    }
+    throw new Error('Format tidak dikenali. Gunakan refresh token yang diawali 1//... atau URL redirect http://localhost:3456/?...&code=... dari .refreshgdrive.');
 }
 
 /** Cek apakah token Google Drive yang sedang aktif valid atau expired */
@@ -269,7 +336,7 @@ async function checkGdriveStatus() {
             ok: true,
             source: active.source,
             updatedAt: active.updatedAt,
-            tokenPreview: active.token ? `${active.token.slice(0, 8)}...${active.token.slice(-4)}` : '-',
+            tokenPreview: maskToken(active.token),
             ...about
         };
     } catch (err) {
@@ -277,7 +344,7 @@ async function checkGdriveStatus() {
             ok: false,
             source: active.source,
             updatedAt: active.updatedAt,
-            tokenPreview: active.token ? `${active.token.slice(0, 8)}...${active.token.slice(-4)}` : '-',
+            tokenPreview: maskToken(active.token),
             error: err?.message || String(err)
         };
     }
@@ -389,7 +456,9 @@ module.exports = {
     getAccessToken,
     buildAuthUrl,
     extractAuthCode,
+    classifyAuthInput,
     exchangeCodeForRefreshToken,
     setManualRefreshToken,
+    applyGdriveAuthInput,
     checkGdriveStatus
 };

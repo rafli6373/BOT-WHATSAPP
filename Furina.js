@@ -340,8 +340,7 @@ let autosticker = JSON.parse(fs.readFileSync('./database/autosticker.json'))
 const {
     uploadToDrive,
     buildAuthUrl,
-    exchangeCodeForRefreshToken,
-    setManualRefreshToken,
+    applyGdriveAuthInput,
     checkGdriveStatus
 } = require('./scrape/gdrive');
 let autouploud = JSON.parse(fs.existsSync('./database/autouploud.json') ? fs.readFileSync('./database/autouploud.json') : '[]')
@@ -45161,12 +45160,13 @@ case 'gdriveoauth': {
                 `📌 *Langkah-langkah (cukup dari HP):*\n` +
                 `1️⃣ Buka link login Google di bawah ini lewat browser HP\n` +
                 `2️⃣ Login akun Google Drive → klik *Lanjutkan / Izinkan*\n` +
-                `3️⃣ Browser akan diarahkan ke \`http://localhost:3456/?code=...\` *(halaman tampil "tidak dapat dijangkau" — itu NORMAL)*\n` +
+                `3️⃣ Browser akan diarahkan ke \`http://localhost:3456/?...&code=4/...\` *(halaman tampil "tidak dapat dijangkau" — itu NORMAL)*\n` +
                 `4️⃣ Salin seluruh URL dari address bar browser, lalu kirim di *Chat Pribadi (PC)* ke bot:\n` +
-                `   *${prefix}refreshgdrive <tempel_url_atau_code>*\n\n` +
+                `   *${prefix}refreshgdrive <tempel_url_atau_token>*\n` +
+                `   *(Bot otomatis menukar \`code=4/...\` menjadi refresh token \`1//...\`)*\n\n` +
                 `🔗 *Link Login Google:*\n${authUrl}\n\n` +
                 `💡 *Perintah lain:*\n` +
-                `• *${prefix}setgdrive <refresh_token>* (tempel token manual di PC)\n` +
+                `• *${prefix}setgdrive <1//... atau url_localhost>* (bisa tempel token \`1//...\` langsung maupun URL redirect)\n` +
                 `• *${prefix}cekgdrive* (cek status token sekarang)`
             )
         } catch (err) {
@@ -45178,20 +45178,25 @@ case 'gdriveoauth': {
         try {
             await Furina.sendMessage(m.chat, { delete: m.key })
         } catch {}
-        return replyFurina(`🔒 Demi keamanan kode/token Google Drive kamu, kirim *${prefix + command} <url/code>* di *Chat Pribadi (PC)* dengan bot ya!`)
+        return replyFurina(`🔒 Demi keamanan kode/token Google Drive kamu, kirim *${prefix + command} <url/token>* di *Chat Pribadi (PC)* dengan bot ya!`)
     }
 
     try {
         await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {})
-        const res = await exchangeCodeForRefreshToken(rawArg, { updatedBy: m.sender })
+        const res = await applyGdriveAuthInput(rawArg, { updatedBy: m.sender, preferMode: 'oauth_code' })
         const usedGb = res.usageBytes ? (res.usageBytes / (1024 ** 3)).toFixed(2) : '0.00'
         const limitGb = res.limitBytes ? (res.limitBytes / (1024 ** 3)).toFixed(2) : '∞'
+        const modeLabel = res.mode === 'oauth_code'
+            ? 'Tukar kode OAuth (`4/...`) → Refresh Token (`1//...`)'
+            : 'Refresh Token Manual (`1//...`)'
         await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
         return replyFurina(
             `✅ *Refresh Token Google Drive Berhasil Diperbarui!*\n\n` +
+            `🔄 *Metode:* ${modeLabel}\n` +
             `👤 *Akun:* ${res.displayName}\n` +
             `📧 *Email:* ${res.email}\n` +
             `💾 *Penyimpanan:* ${usedGb} GB / ${limitGb} GB\n` +
+            `🔑 *Token Baru:* \`${res.tokenPreview}\`\n` +
             `📂 *Disimpan di:* \`${res.source}\`\n\n` +
             `🚀 Token baru sudah *langsung aktif tanpa perlu restart bot* dan tetap awet saat restart!`
         )
@@ -45211,30 +45216,38 @@ case 'gdriveset': {
         if (rawToken) {
             try { await Furina.sendMessage(m.chat, { delete: m.key }) } catch {}
         }
-        return replyFurina(`🔒 Demi keamanan token Google Drive, jalankan *${prefix + command} <refresh_token>* hanya di *Chat Pribadi (PC)* dengan bot!`)
+        return replyFurina(`🔒 Demi keamanan token Google Drive, jalankan *${prefix + command} <1//... atau url_localhost>* hanya di *Chat Pribadi (PC)* dengan bot!`)
     }
 
     if (!rawToken) {
         return replyFurina(
-            `☁️ *SET REFRESH TOKEN GOOGLE DRIVE MANUAL*\n\n` +
-            `Kirim refresh token Google Drive baru kamu dengan format:\n` +
-            `*${prefix + command} 1//04xxxxxxxx...*\n\n` +
-            `🔒 Bot akan memvalidasi token ke Google terlebih dahulu sebelum menyimpannya (jika salah, token lama tidak tertimpa).\n` +
-            `💡 Belum punya token baru? Ketik *${prefix}refreshgdrive* untuk login via browser HP.`
+            `☁️ *SET REFRESH TOKEN GOOGLE DRIVE*\n\n` +
+            `Kamu bisa kirim salah satu format ini (otomatis terdeteksi):\n` +
+            `1️⃣ *Refresh token langsung:*\n` +
+            `   *${prefix + command} 1//0gxxxxxxxx...*\n` +
+            `2️⃣ *URL redirect hasil login \`.refreshgdrive\`*:\n` +
+            `   *${prefix + command} http://localhost:3456/?...&code=4/...*\n\n` +
+            `🔒 Bot memvalidasi ke Google dulu sebelum menyimpan (jika salah, token lama tidak tertimpa).\n` +
+            `💡 Belum punya token baru? Ketik *${prefix}refreshgdrive* untuk ambil link login via browser HP.`
         )
     }
 
     try {
         await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {})
-        const res = await setManualRefreshToken(rawToken, { updatedBy: m.sender })
+        const res = await applyGdriveAuthInput(rawToken, { updatedBy: m.sender, preferMode: 'refresh_token' })
         const usedGb = res.usageBytes ? (res.usageBytes / (1024 ** 3)).toFixed(2) : '0.00'
         const limitGb = res.limitBytes ? (res.limitBytes / (1024 ** 3)).toFixed(2) : '∞'
+        const modeLabel = res.mode === 'oauth_code'
+            ? 'Tukar kode OAuth (`4/...`) → Refresh Token (`1//...`)'
+            : 'Refresh Token Manual (`1//...`)'
         await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {})
         return replyFurina(
             `✅ *Refresh Token Google Drive Valid & Tersimpan!*\n\n` +
+            `🔄 *Metode:* ${modeLabel}\n` +
             `👤 *Akun:* ${res.displayName}\n` +
             `📧 *Email:* ${res.email}\n` +
             `💾 *Penyimpanan:* ${usedGb} GB / ${limitGb} GB\n` +
+            `🔑 *Token Baru:* \`${res.tokenPreview}\`\n` +
             `📂 *Disimpan di:* \`${res.source}\`\n\n` +
             `🚀 Langsung aktif tanpa restart bot!`
         )
