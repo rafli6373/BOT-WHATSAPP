@@ -45225,7 +45225,7 @@ case 'gdriveset': {
             `Kamu bisa kirim salah satu format ini (otomatis terdeteksi):\n` +
             `1️⃣ *Refresh token langsung:*\n` +
             `   *${prefix + command} 1//0gxxxxxxxx...*\n` +
-            `2️⃣ *URL redirect hasil login \`.refreshgdrive\`*:\n` +
+            `2️⃣ *URL redirect hasil login \`${prefix}refreshgdrive\`*:\n` +
             `   *${prefix + command} http://localhost:3456/?...&code=4/...*\n\n` +
             `🔒 Bot memvalidasi ke Google dulu sebelum menyimpan (jika salah, token lama tidak tertimpa).\n` +
             `💡 Belum punya token baru? Ketik *${prefix}refreshgdrive* untuk ambil link login via browser HP.`

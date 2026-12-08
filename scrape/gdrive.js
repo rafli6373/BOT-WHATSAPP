@@ -148,7 +148,7 @@ function extractAuthCode(input) {
         } catch {}
     }
 
-    const qsMatch = raw.match(/[?&]code=([^&\s]+)/i);
+    const qsMatch = raw.match(/(?:^|[?&])code=([^&\s]+)/i);
     if (qsMatch?.[1]) {
         try {
             return decodeURIComponent(qsMatch[1]).trim();
@@ -185,7 +185,7 @@ function classifyAuthInput(input) {
         return { kind: 'refresh_token', value: raw.split(/\s+/)[0].trim() };
     }
 
-    if (/^https?:\/\//i.test(raw) || /[?&]code=/i.test(raw) || /^4(?:\/|%2F)/i.test(raw)) {
+    if (/^https?:\/\//i.test(raw) || /(?:^|[?&])code=/i.test(raw) || /^4(?:\/|%2F)/i.test(raw)) {
         return { kind: 'oauth_code', value: raw };
     }
 
