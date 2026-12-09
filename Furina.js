@@ -2380,7 +2380,19 @@ const BANSOS_MODEL_ALIASES = {
 };
 
 function getBansosApiKey() {
-    return String(process.env['BANSOS_API-KEY'] || process.env.BANSOS_API_KEY || '').trim();
+    let raw = String(process.env['BANSOS_API-KEY'] || process.env.BANSOS_API_KEY || '').trim();
+    raw = raw.replace(/^["'`]+|["'`]+$/g, '').trim();
+    raw = raw.replace(/^(?:Bearer|API\s*Key)\s*:?\s*/i, '').trim();
+    // Hapus spasi / newline tak sengaja akibat copy-paste dari Telegram
+    raw = raw.replace(/\s+/g, '');
+    return raw;
+}
+
+function maskSecretKey(k) {
+    const s = String(k || '');
+    if (!s) return '(kosong)';
+    if (s.length <= 10) return `${s.slice(0, 3)}*** (len=${s.length})`;
+    return `${s.slice(0, 6)}...${s.slice(-4)} (len=${s.length})`;
 }
 
 function buildFallbackPromptFromMessages(messages = []) {
@@ -2436,7 +2448,8 @@ async function requestBansosAI(input, { preferredModel = null } = {}) {
                 const apiMsg = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'Unknown error';
                 lastErr = new Error(`HTTP ${status || 'ERR'}: ${apiMsg}`);
                 // Jangan pernah mencetak objek err utuh agar header Authorization tidak bocor ke console!
-                console.warn(`[BansosAI] Model ${model} gagal (${status || 'ERR'}): ${String(apiMsg).slice(0, 160)}`);
+                const keyHint = status === 401 ? ` | key terbaca: ${maskSecretKey(apiKey)}` : '';
+                console.warn(`[BansosAI] Model ${model} gagal (${status || 'ERR'}): ${String(apiMsg).slice(0, 160)}${keyHint}`);
                 // Jika API key invalid/habis saldo (401/402/403), langsung pindah ke fallback Gemini
                 if ([401, 402, 403].includes(status)) break;
             }
