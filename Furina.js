@@ -26,7 +26,7 @@ const { getAyatKalam } = require('./scrape/alquran');
 const _remTempDir = _remPath.join(process.cwd(), 'temp');
 if (!_remFs.existsSync(_remTempDir)) _remFs.mkdirSync(_remTempDir, { recursive: true });
 const { absenList, saveAbsen, resetAbsen } = require('./lib/absen');
-const { handleGemini } = require('./scrape/geminiAI');
+const { handleGemini, callGeminiAPI } = require('./scrape/geminiAI');
 const { handleYou } = require('./scrape/youAI');
 const { createClient } = require('@supabase/supabase-js');
 const WebSocket = require('ws');
@@ -2363,77 +2363,106 @@ async function requestFurinaAI(text) {
     return answer;
 }
 
-const META_AI_MODEL = 'muse-wonder-1.0';
+const BANSOS_API_URL = 'https://bansos.gratis/v1/chat/completions';
+const BANSOS_DEFAULT_MODELS = ['gpt-6.2-astra', 'gemini-4-carbon', 'glm-5.4', 'minimax-m4', 'deepseek-v4.1-flash-1017'];
+const BANSOS_MODEL_ALIASES = {
+    gpt: 'gpt-6.2-astra',
+    astra: 'gpt-6.2-astra',
+    sol: 'gpt-6.2-sol',
+    gemini: 'gemini-4-carbon',
+    carbon: 'gemini-4-carbon',
+    claude: 'claude-fable-5.2',
+    fable: 'claude-fable-5.2',
+    deepseek: 'deepseek-v4.1-flash-1017',
+    glm: 'glm-5.4',
+    kimi: 'kimi-k3.1-pro',
+    minimax: 'minimax-m4'
+};
 
-async function requestMetaAI(input) {
-    const apiKey = process.env['META_API-KEY']?.trim();
-    if (!apiKey) throw new Error('META_API-KEY belum dikonfigurasi.');
+function getBansosApiKey() {
+    return String(process.env['BANSOS_API-KEY'] || process.env.BANSOS_API_KEY || '').trim();
+}
 
-    const response = await axios.post('https://api.meta.ai/v1/responses', {
-        model: META_AI_MODEL,
-        input,
-        stream: true,
-        temperature: 1,
-        max_output_tokens: 32000,
-        top_p: 1,
-        reasoning: { effort: 'medium' }
-    }, {
-        headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-            Accept: 'text/event-stream'
-        },
-        responseType: 'stream'
-    });
-
-    let answer = '';
-    let pending = '';
-    const consumeEvent = (line) => {
-        if (!line.startsWith('data:')) return;
-        const data = line.slice(5).trim();
-        if (!data || data === '[DONE]') return;
-
-        let event;
-        try {
-            event = JSON.parse(data);
-        } catch (error) {
-            throw new Error(`Respons stream Meta AI tidak valid: ${error.message}`);
-        }
-
-        if (event.type === 'error' || event.error) {
-            throw new Error(event.error?.message || event.message || 'Meta AI mengembalikan error.');
-        }
-        if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
-            answer += event.delta;
-        } else if (event.type === 'response.output_text.done' && !answer && typeof event.text === 'string') {
-            answer = event.text;
-        } else if (event.type === 'response.output_item.done' && !answer) {
-            answer = (event.item?.content || [])
-                .filter(item => item.type === 'output_text' && typeof item.text === 'string')
-                .map(item => item.text)
-                .join('');
-        } else if (event.type === 'response.completed' && !answer) {
-            const completedResponse = event.response;
-            answer = completedResponse?.output_text || (Array.isArray(completedResponse?.output)
-                ? completedResponse.output.flatMap(item => item.content || [])
-                    .filter(item => item.type === 'output_text' && typeof item.text === 'string')
-                    .map(item => item.text)
-                    .join('')
-                : '');
-        }
-    };
-
-    for await (const chunk of response.data) {
-        pending += chunk.toString();
-        const lines = pending.split(/\r?\n/);
-        pending = lines.pop() || '';
-        for (const line of lines) consumeEvent(line);
+function buildFallbackPromptFromMessages(messages = []) {
+    const parts = [];
+    for (const msg of messages) {
+        if (!msg?.content) continue;
+        if (msg.role === 'system') parts.push(`[Instruksi Sistem]\n${msg.content}`);
+        else if (msg.role === 'user') parts.push(`User: ${msg.content}`);
+        else if (msg.role === 'assistant') parts.push(`Asisten: ${msg.content}`);
     }
-    if (pending) consumeEvent(pending);
+    return parts.join('\n\n');
+}
 
-    const result = answer.trim();
-    if (!result) throw new Error('Meta AI tidak mengembalikan jawaban teks.');
-    return result;
+async function requestBansosAI(input, { preferredModel = null } = {}) {
+    let apiKey = getBansosApiKey();
+    if (!apiKey && global._loadSecretsFromVault) {
+        await global._loadSecretsFromVault().catch(() => {});
+        apiKey = getBansosApiKey();
+    }
+
+    const modelsToTry = preferredModel
+        ? [...new Set([preferredModel, ...BANSOS_DEFAULT_MODELS])]
+        : BANSOS_DEFAULT_MODELS;
+
+    let lastErr = null;
+
+    if (apiKey) {
+        for (const model of modelsToTry) {
+            try {
+                const res = await axios.post(
+                    BANSOS_API_URL,
+                    {
+                        model,
+                        messages: input,
+                        temperature: 0.7,
+                        max_tokens: 4096
+                    },
+                    {
+                        headers: {
+                            Authorization: `Bearer ${apiKey}`,
+                            'Content-Type': 'application/json'
+                        },
+                        timeout: 25000
+                    }
+                );
+                const text = String(res.data?.choices?.[0]?.message?.content || '').trim();
+                if (text) {
+                    return { text, model: res.data?.model || model, provider: 'bansos' };
+                }
+                lastErr = new Error(`Model ${model} mengembalikan respons kosong.`);
+            } catch (err) {
+                const status = err?.response?.status;
+                const apiMsg = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'Unknown error';
+                lastErr = new Error(`HTTP ${status || 'ERR'}: ${apiMsg}`);
+                // Jangan pernah mencetak objek err utuh agar header Authorization tidak bocor ke console!
+                console.warn(`[BansosAI] Model ${model} gagal (${status || 'ERR'}): ${String(apiMsg).slice(0, 160)}`);
+                // Jika API key invalid/habis saldo (401/402/403), langsung pindah ke fallback Gemini
+                if ([401, 402, 403].includes(status)) break;
+            }
+        }
+    } else {
+        lastErr = new Error('BANSOS_API-KEY belum diset di .env / Vault.');
+    }
+
+    // Auto-fallback ke Gemini API resmi (GEMINI_API_KEYS) agar .ai tetap aktif meski Bansos down/limit
+    try {
+        const promptText = buildFallbackPromptFromMessages(input);
+        const geminiAns = await callGeminiAPI(promptText);
+        if (geminiAns && geminiAns.trim()) {
+            return { text: geminiAns.trim(), model: 'gemini-fallback', provider: 'gemini' };
+        }
+    } catch (gemErr) {
+        console.warn('[BansosAI] Fallback Gemini gagal:', gemErr?.message || gemErr);
+    }
+
+    throw lastErr || new Error('Semua server AI gagal merespons.');
+}
+
+// Wrapper kompatibel agar fitur lain (seperti FurinaAutoAI / .autoaigc) ikut memakai Bansos AI + Gemini fallback
+async function requestMetaAI(input) {
+    const res = await requestBansosAI(input);
+    return res.text;
 }
 
 async function FurinaAI(pushname, text) {
@@ -2494,7 +2523,7 @@ async function FurinaAutoAI(pushname, text) {
         saveAutoAiGcTurn(session, userText, answer);
         await reply(answer);
     } catch (error) {
-        console.error('Error AutoAIGC Meta AI:', error);
+        console.error('Error AutoAIGC AI:', error?.response?.status || '', error?.message || error);
         await replyFurina(`❌ Auto AI gagal menjawab: ${error.message}`);
     }
 }
@@ -24442,7 +24471,13 @@ case 'ai':
 case 'ask':
 case 'gpt': {
     if (!text) {
-        return replyFurina(`Duh, mau nanya apa sih? 🙄\nMasukin pertanyaannya yang jelas dong!\n\nContoh: *${prefix + command} Siapa presiden Indonesia?*`);
+        return replyFurina(
+            `Duh, mau nanya apa sih? 🙄\nMasukin pertanyaannya yang jelas dong!\n\n` +
+            `📌 *Contoh:* *${prefix + command} Siapa presiden Indonesia?*\n` +
+            `⚙️ *Pilih model (opsional):* \`-gpt\`, \`-gemini\`, \`-claude\`, \`-deepseek\`, \`-glm\`, \`-kimi\`, \`-minimax\`\n` +
+            `   Contoh: *${prefix + command} -claude buatkan caption ig*\n` +
+            `🔄 *Reset obrolan:* *${prefix + command} reset*`
+        );
     }
 
     if (!global.metaAISessions) global.metaAISessions = {};
@@ -24453,6 +24488,19 @@ case 'gpt': {
         return replyFurina(`🔄 Sesi obrolan berhasil di-reset! AI sudah melupakan percakapan kita sebelumnya.`);
     }
 
+    // Opsional: deteksi flag model di awal teks, misal "-claude ..." atau "-deepseek ..."
+    let preferredModel = null;
+    let promptText = text.trim();
+    const flagMatch = promptText.match(/^-([a-z0-9._-]+)\s+([\s\S]+)$/i);
+    if (flagMatch) {
+        const key = flagMatch[1].toLowerCase();
+        if (BANSOS_MODEL_ALIASES[key]) {
+            preferredModel = BANSOS_MODEL_ALIASES[key];
+            promptText = flagMatch[2].trim();
+        }
+    }
+
+    if (!global.db.users[m.sender]) global.db.users[m.sender] = { limit: 0 };
     let biaya = 1;
     if (global.db.users[m.sender].limit < biaya) {
         return replyFurina(`❌ Limit kamu tidak cukup buat nanya-nanya AI!\n\n💡 Butuh: ${biaya} Limit`);
@@ -24462,43 +24510,39 @@ case 'gpt': {
 
     try {
         const start = Date.now();
-        const model = META_AI_MODEL;
         const userSession = global.metaAISessions[m.sender] || (global.metaAISessions[m.sender] = { messages: [] });
         const input = [
             { role: 'system', content: 'Kamu adalah asisten AI yang membantu, jelas, dan menjawab dalam bahasa yang digunakan pengguna.' },
             ...userSession.messages,
-            { role: 'user', content: text }
+            { role: 'user', content: promptText }
         ];
-        const answer = await requestMetaAI(input);
+        const aiRes = await requestBansosAI(input, { preferredModel });
+        const answer = aiRes.text;
+        const model = aiRes.model;
 
         userSession.messages.push(
-            { role: 'user', content: text },
+            { role: 'user', content: promptText },
             { role: 'assistant', content: answer }
         );
         if (userSession.messages.length > 20) userSession.messages.splice(0, userSession.messages.length - 20);
 
-        const responseData = { status: true, result: answer, model };
-
-        if (responseData.status) {
-            const runtime = `${Date.now() - start} ms`;
+        const runtime = `${Date.now() - start} ms`;
+        if (Number.isFinite(global.db.users[m.sender].limit)) {
             global.db.users[m.sender].limit -= biaya;
-
-            let finalReply = `${responseData.result}\n\n`;
-            finalReply += `━━━━━━━━━━━━━━━\n`;
-            finalReply += `🤖 *Model:* ${responseData.model}\n`;
-            finalReply += `⏱️ *Speed:* ${runtime}\n`;
-            finalReply += `💡 _Ketik *${prefix}${command} reset* untuk mengulang obrolan dari awal._`;
-
-            await replyFurina(finalReply);
-            await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
-        } else {
-            throw new Error(responseData.message || "Gagal mendapatkan balasan dari AI.");
         }
 
+        let finalReply = `${answer}\n\n`;
+        finalReply += `━━━━━━━━━━━━━━━\n`;
+        finalReply += `🤖 *Model:* ${model}\n`;
+        finalReply += `⏱️ *Speed:* ${runtime}\n`;
+        finalReply += `💡 _Ketik *${prefix}${command} reset* untuk mengulang obrolan dari awal._`;
+
+        await replyFurina(finalReply);
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
     } catch (error) {
-        console.error("Error Meta AI:", error);
+        console.error('Error AI:', error?.response?.status || '', error?.message || error);
         await Furina.sendMessage(m.chat, { react: { text: '💢', key: m.key } });
-        replyFurina(`Duh, API Meta AI-nya lagi error 😤\n\n*Log:* ${error.message}`);
+        replyFurina(`Duh, server AI lagi sibuk/error 😤\n\n*Log:* ${error.message}`);
     }
 }
 break;
