@@ -26522,67 +26522,70 @@ case 'reactch':
 case 'reactchannel': {
     if (args.length < 2) {
         return replyFurina(`
-╭━━━〔 🎭 VIP REACTION 〕━━━⬣
+╭━━━〔 🎭 REACT CHANNEL 〕━━━⬣
 ┣ 💡 *Cara Penggunaan:*
-┣ *${prefix}${command} <URL_Channel> <Emoji>*
+┣ *${prefix}${command} <Link_Post_Channel> <Emoji>*
+┣ *${prefix}${command} <Link_Post_Channel> hapus*
 ┣
 ┣ 📌 *Contoh:*
-┣ *${prefix}${command} https://whatsapp.com/channel/xxx 😂 ❤️ 🔥*
+┣ *${prefix}${command} https://whatsapp.com/channel/0029Va.../123 ❤️*
 ┣
-┣ _Note: Pisahkan emoji dengan spasi atau koma._
+┣ _Tips: Tekan lama postingan saluran → Salin tautan._
+┣ _Jika hanya link saluran, bot otomatis react postingan terbaru._
 ╰━━━━━━━━━━━━━━━━━━━━━━━⬣`.trim());
     }
 
     let user = global.db.users[m.sender];
     if (!user) return replyFurina("❌ Data kamu belum ada di database!");
-    
+
     user.lastReactCh = user.lastReactCh || 0;
-    const cooldownReact = 60000; 
+    const cooldownReact = 10000;
     const elapsed = Date.now() - user.lastReactCh;
 
     if (elapsed < cooldownReact) {
         let sisa = Math.ceil((cooldownReact - elapsed) / 1000);
-        return replyFurina(`⏳ *Sistem Sedang Sibuk!*\nTunggu *${sisa} detik* lagi sebelum mengirim reaction baru.`);
+        return replyFurina(`⏳ *Tunggu sebentar!*\nCoba lagi dalam *${sisa} detik*.`);
     }
 
     const waUrl = args[0].trim();
-    let parsedUrl;
-    try {
-        parsedUrl = new URL(waUrl);
-    } catch {
-        return replyFurina('❌ Link WhatsApp Channel tidak valid.');
-    }
-    if (parsedUrl.protocol !== 'https:' ||
-        !['whatsapp.com', 'www.whatsapp.com'].includes(parsedUrl.hostname) ||
-        !parsedUrl.pathname.startsWith('/channel/')) {
-        return replyFurina('❌ Gunakan link Channel WhatsApp, contoh: https://whatsapp.com/channel/xxx');
-    }
-
-    const reactions = args.slice(1)
-        .join(' ')
-        .split(/[,\s]+/)
-        .map(reaction => reaction.trim())
-        .filter(Boolean);
-    if (!reactions.length) return replyFurina('❌ Masukkan minimal satu emoji reaction.');
+    const hasSeparateServerId = args.length >= 3 && /^\d+$/.test(args[1]);
+    const explicitServerId = hasSeparateServerId ? args[1] : null;
+    const emojiArgs = hasSeparateServerId ? args.slice(2) : args.slice(1);
 
     const previousReactTime = user.lastReactCh;
     user.lastReactCh = Date.now();
+    await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } });
     await replyFurina('⏳ *Memproses reaction channel...*');
     try {
-        const result = await reactChannelApi(waUrl, reactions);
+        const result = await reactChannelApi(Furina, waUrl, emojiArgs, explicitServerId);
         if (!result.success) {
             user.lastReactCh = previousReactTime;
-            return replyFurina(`❌ *Gagal mengirim reaction!*\n\n${result.message || result.error || 'API menolak permintaan.'}`);
+            await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
+            return replyFurina(`❌ *Gagal mengirim reaction!*\n\n${result.message || result.error || 'Permintaan ditolak WhatsApp.'}`);
+        }
+
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
+        const notes = [];
+        if (result.usedLatestFallback) {
+            notes.push('ℹ️ _Link tanpa ID postingan — otomatis memilih postingan terbaru (#' + result.serverId + ')._');
+        }
+        if (result.extraEmojiCount > 0) {
+            notes.push(`ℹ️ _WhatsApp hanya mengizinkan 1 reaction per akun per postingan, jadi emoji pertama (${result.emoji}) yang dikirim._`);
         }
 
         return replyFurina(
-            `✅ *Reaction channel berhasil dikirim!*\n\n` +
-            `🔗 *Target:* ${result.link || waUrl}\n` +
-            `🎭 *Emoji:* ${(result.emojis || reactions.join(',')).replace(/,/g, ' ')}`
+            (result.removed
+                ? `✅ *Reaction bot pada channel berhasil dihapus!*\n\n`
+                : `✅ *Reaction channel berhasil dikirim!*\n\n`) +
+            `📢 *Channel:* ${result.channelName}\n` +
+            `🔗 *Target:* ${result.link}\n` +
+            (result.removed ? '' : `🎭 *Emoji:* ${result.emoji}\n`) +
+            (notes.length ? `\n${notes.join('\n')}` : '')
         );
     } catch (err) {
         user.lastReactCh = previousReactTime;
         console.error('[REACT CHANNEL ERROR]', err);
+        await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
         return replyFurina(`❌ *Gagal mengirim reaction!*\n\n${err.message}`);
     }
 }
