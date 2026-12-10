@@ -23911,11 +23911,22 @@ case 'threaddl': {
     if (!response.success) throw response.result
     
     const data = response.result.post // Mengambil data utama post
-    if (!data.media || !data.media.length) throw 'Media tidak ditemukan'
-
-    // Menyesuaikan dengan struktur JSON dari scraper baru
-    const username = data.author.handle || '-'
+    const username = data.author?.handle || '-'
     const captionPost = data.text || '-'
+
+    if (!data.media || !data.media.length) {
+      if (data.text) {
+        await replyFurina(
+          `🧵 *Threads Post (Teks)*\n` +
+          `👤 Username : @${username}\n\n` +
+          `📝 Deskripsi :\n${captionPost}\n\n` +
+          `🔗 ${response.result.url || text}`
+        )
+        await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
+        return
+      }
+      throw 'Media tidak ditemukan'
+    }
 
     const videos = data.media.filter(m => m.type === 'video')
     const images = data.media.filter(m => m.type === 'photo') // Scraper baru menggunakan 'photo' bukan 'image'
