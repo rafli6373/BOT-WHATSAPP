@@ -115,7 +115,8 @@ async function tiktok(url) {
       })
     download = imageDownloads.map(urls => urls[0])
   } else {
-    download = [detail.video?.downloadAddr, detail.video?.playAddr].filter(Boolean)
+    // Prioritaskan playAddr (tanpa watermark) sebelum downloadAddr (/logo/ ber-watermark)
+    download = [detail.video?.playAddr, detail.video?.downloadAddr].filter(Boolean)
     
     if (detail.id) {
       try {
