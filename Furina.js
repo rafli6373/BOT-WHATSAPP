@@ -23928,74 +23928,146 @@ case 'threaddl': {
       throw 'Media tidak ditemukan'
     }
 
-    const videos = data.media.filter(m => m.type === 'video')
-    const images = data.media.filter(m => m.type === 'photo') // Scraper baru menggunakan 'photo' bukan 'image'
+    const sharp = require('sharp')
+    const allMedia = data.media
+      .filter(item => item && item.url && (item.type === 'video' || item.type === 'photo'))
+      .slice(0, 15)
 
-    if (videos.length) {
-      for (let i = 0; i < videos.length; i++) {
-        const videoUrl = videos[i].url
+    if (!allMedia.length) throw 'Tipe media tidak dikenali'
 
-        const res = await axios.get(videoUrl, {
+    const downloadedItems = []
+    for (let i = 0; i < allMedia.length; i++) {
+      const item = allMedia[i]
+      try {
+        const res = await axios.get(item.url, {
           responseType: 'arraybuffer',
-          headers: {
-            'User-Agent': 'Mozilla/5.0'
-          }
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          timeout: 30000
         })
+        if (item.type === 'video') {
+          downloadedItems.push({ type: 'video', buffer: Buffer.from(res.data) })
+        } else {
+          let imageBuffer = Buffer.from(res.data)
+          try {
+            imageBuffer = await sharp(imageBuffer).jpeg({ quality: 92 }).toBuffer()
+          } catch {}
+          downloadedItems.push({ type: 'photo', buffer: imageBuffer })
+        }
+      } catch (dlErr) {
+        console.warn(`[THREADS] Gagal unduh media #${i + 1}:`, dlErr?.message || dlErr)
+      }
+    }
 
-        await Furina.sendMessage(
-          m.chat,
-          {
-            video: Buffer.from(res.data),
-            mimetype: 'video/mp4',
-            fileName: `threads_${i + 1}.mp4`,
-            caption:
+    if (!downloadedItems.length) throw 'Gagal mengunduh media dari server Threads.'
+
+    const postUrl = response.result.url || text
+    const shortCap = captionPost.length > 260 ? captionPost.slice(0, 260) + '...' : captionPost
+
+    // Jika media >= 2 (foto/video/campuran), kirim sebagai Carousel geser kanan-kiri seperti .pinterest!
+    let sentCarousel = false
+    if (downloadedItems.length >= 2) {
+      try {
+        const cards = []
+        for (let i = 0; i < downloadedItems.length; i++) {
+          const item = downloadedItems[i]
+          const mediaData = item.type === 'video'
+            ? await prepareWAMessageMedia(
+                { video: item.buffer, mimetype: 'video/mp4', gifPlayback: false },
+                { upload: Furina.waUploadToServer }
+              )
+            : await prepareWAMessageMedia(
+                { image: item.buffer },
+                { upload: Furina.waUploadToServer }
+              )
+
+          cards.push({
+            header: proto.Message.InteractiveMessage.Header.create({
+              ...mediaData,
+              title: `${item.type === 'video' ? '🎥 Video' : '🖼️ Foto'} ${i + 1} dari ${downloadedItems.length}`,
+              subtitle: `@${username}`,
+              hasMediaAttachment: true
+            }),
+            body: {
+              text: `${shortCap}\n\n🔗 ${postUrl}`
+            },
+            nativeFlowMessage: { buttons: [] }
+          })
+        }
+
+        if (cards.length > 0) {
+          const headerText =
+            `🧵 *THREADS DOWNLOADER*\n` +
+            `👤 *Username:* @${username}\n` +
+            `📦 *Total Media:* ${downloadedItems.length} Slide\n` +
+            `📝 *Deskripsi:*\n${shortCap}\n\n` +
+            `⬅️ _Geser kanan / kiri untuk melihat semua media_ ➡️`
+
+          const msg = generateWAMessageFromContent(
+            m.chat,
+            {
+              viewOnceMessage: {
+                message: {
+                  interactiveMessage: {
+                    body: { text: headerText },
+                    carouselMessage: {
+                      cards: cards,
+                      messageVersion: 1
+                    }
+                  }
+                }
+              }
+            },
+            { quoted: m }
+          )
+
+          await Furina.relayMessage(m.chat, msg.message, { messageId: msg.key.id })
+          sentCarousel = true
+        }
+      } catch (carouselErr) {
+        console.warn('[THREADS] Carousel gagal, fallback kirim satuan:', carouselErr?.message || carouselErr)
+      }
+    }
+
+    if (!sentCarousel) {
+      for (let i = 0; i < downloadedItems.length; i++) {
+        const item = downloadedItems[i]
+        if (item.type === 'video') {
+          await Furina.sendMessage(
+            m.chat,
+            {
+              video: item.buffer,
+              mimetype: 'video/mp4',
+              fileName: `threads_${i + 1}.mp4`,
+              caption:
 `🎥 *Threads Video*
 👤 Username : @${username}
 
 📝 Deskripsi :
 ${captionPost}
 
-📦 Video ${i + 1} dari ${videos.length}
+📦 Media ${i + 1} dari ${downloadedItems.length}
 ⚙️ Powered by : ${botname}`
-            // Tombol audio dihapus karena scraper ini langsung dari source asli dan tidak menyediakan file mp3
-          },
-          { quoted: m }
-        )
+            },
+            { quoted: m }
+          )
+        } else {
+          await Furina.sendMessage(
+            m.chat,
+            {
+              image: item.buffer,
+              mimetype: 'image/jpeg',
+              caption: i === 0
+                ? `🧵 *Threads Post*\n👤 Username : @${username}\n\n📝 Deskripsi :\n${captionPost}\n\n📦 Total Media : ${downloadedItems.length}\n⚙️ Powered by : ${botname}`
+                : `🧵 Foto ${i + 1} dari ${downloadedItems.length}`
+            },
+            { quoted: m }
+          )
+        }
       }
-
-      await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
-      return
     }
 
-        if (images.length) {
-            const sharp = require('sharp')
-            for (let i = 0; i < images.length; i++) {
-                const imgRes = await axios.get(images[i].url, {
-                    responseType: 'arraybuffer',
-                    headers: { 'User-Agent': 'Mozilla/5.0' },
-                    timeout: 30000
-                })
-                const imageBuffer = await sharp(Buffer.from(imgRes.data))
-                    .jpeg({ quality: 92 })
-                    .toBuffer()
-                await Furina.sendMessage(
-                    m.chat,
-                    {
-                        image: imageBuffer,
-                        mimetype: 'image/jpeg',
-                        caption: i === 0
-                            ? `🧵 *Threads Post*\n👤 Username : @${username}\n\n📝 Deskripsi :\n${captionPost}\n\n📦 Total Media : ${images.length}\n⚙️ Powered by : ${botname}`
-                            : `🧵 Foto ${i + 1} dari ${images.length}`
-                    },
-                    { quoted: m }
-                )
-            }
-
-      await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
-      return
-    }
-
-    throw 'Tipe media tidak dikenali'
+    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } })
+    return
 
   } catch (err) {
     console.error(err)
