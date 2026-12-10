@@ -30,6 +30,7 @@ const {
 const crypto = require('crypto')
 const cfonts = require('cfonts');
 const { color, bgcolor } = require('./lib/color')
+const { createEphemeralTracker } = require('./lib/ephemeral')
 const { TelegraPh } = require('./lib/uploader')
 const NodeCache = require("node-cache")
 const { exec } = require('child_process');
@@ -178,7 +179,8 @@ async function DinzID() {
 	}
     const { version: waVersion, source: waVersionSource } = await fetchLatestWaVersion()
     console.log(color(`[WA VERSION] Menggunakan v${waVersion.join('.')} (${waVersionSource})`, 'cyan'))
-    	const Furina = makeWASocket({
+    const ephemeralTracker = createEphemeralTracker()
+    const Furina = makeWASocket({
         version: waVersion,
         logger: pino({ level: 'silent' }),
         printQRInTerminal: !pairingCode,
@@ -207,7 +209,7 @@ async function DinzID() {
                     },
                 };
             }
-            return message;
+            return ephemeralTracker.patchOutgoingMessage(message);
         },
         connectTimeoutMs: 60000,
         keepAliveIntervalMs: 25000,
@@ -222,6 +224,8 @@ async function DinzID() {
         msgRetryCounterCache, // Resolve waiting messages
         defaultQueryTimeoutMs: 60000,
     })
+    ephemeralTracker.attachSocket(Furina)
+    Furina.ephemeralTracker = ephemeralTracker
     Furina.ev.on('creds.update', saveCreds)
 
     const { randomBytes } = require('crypto')
@@ -235,7 +239,19 @@ async function DinzID() {
             opts.userAgent = "WhatsApp/2.23.13.76 A" 
         }
 
-        const sent = await _sendMessage(jid, content, opts)
+        const expInfo = await ephemeralTracker.resolveExpiration(jid, opts, content)
+        if (expInfo.duration > 0) {
+            opts.ephemeralExpiration = expInfo.duration
+        }
+
+        const sent = await ephemeralTracker.runWithExpiration(jid, expInfo, () => _sendMessage(jid, content, opts))
+        if (content && typeof content === 'object' && 'disappearingMessagesInChat' in content) {
+            const val = content.disappearingMessagesInChat === true ? 604800 : Number(content.disappearingMessagesInChat || 0)
+            ephemeralTracker.setChatExpiration(jid, val, Math.floor(Date.now() / 1000), true)
+        }
+        if (sent?.message && expInfo.duration > 0) {
+            ephemeralTracker.injectExpirationIntoMessage(sent.message, expInfo.duration, expInfo.settingTimestamp)
+        }
         if (sent?.key?.id && sent?.message) {
             cacheSentMessage(sent.key.id, sent.message)
         }
@@ -247,8 +263,15 @@ async function DinzID() {
         if (!opts.messageId) {
             opts.messageId = randomBytes(16).toString('hex').toUpperCase()
         }
+        const expInfo = await ephemeralTracker.resolveExpiration(jid, opts)
+        if (message && expInfo.duration > 0) {
+            ephemeralTracker.injectExpirationIntoMessage(message, expInfo.duration, expInfo.settingTimestamp)
+        }
         cacheSentMessage(opts.messageId, message)
-        const result = await _relayMessage(jid, message, opts)
+        const result = await ephemeralTracker.runWithExpiration(jid, expInfo, () => _relayMessage(jid, message, opts))
+        if (result?.message && expInfo.duration > 0) {
+            ephemeralTracker.injectExpirationIntoMessage(result.message, expInfo.duration, expInfo.settingTimestamp)
+        }
         if (result?.key?.id && result?.message) {
             cacheSentMessage(result.key.id, result.message)
         }
