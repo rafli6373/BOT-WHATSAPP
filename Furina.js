@@ -728,7 +728,9 @@ try {
 const bady = (m.mtype === 'conversation') ? m.message.conversation : (m.mtype == 'imageMessage') ? m.message.imageMessage.caption : (m.mtype == 'videoMessage') ? m.message.videoMessage.caption : (m.mtype == 'extendedTextMessage') ? m.message.extendedTextMessage.text : (m.mtype == 'buttonsResponseMessage') ? m.message.buttonsResponseMessage.selectedButtonId : (m.mtype == 'listResponseMessage') ? m.message.listResponseMessage.singleSelectReply.selectedRowId : (m.mtype == 'templateButtonReplyMessage') ? m.message.templateButtonReplyMessage.selectedId : (m.mtype == 'interactiveResponseMessage') ? appenTextMessage(JSON.parse(m.msg.nativeFlowResponseMessage.paramsJson).id, chatUpdate) : (m.mtype == 'templateButtonReplyMessage') ? appenTextMessage(m.msg.selectedId, chatUpdate) : (m.mtype === 'messageContextInfo') ? (m.message.buttonsResponseMessage?.selectedButtonId || m.message.listResponseMessage?.singleSelectReply.selectedRowId || m.text) : (m.body || ' ')
 
 let budy = m.message.conversation || (m.message.extendedTextMessage && m.message.extendedTextMessage.text) || m.body || ''
-const prefix = '.'
+const allowedPrefixes = ['.', '/']
+const matchedPrefix = allowedPrefixes.find(p => body.startsWith(p))
+const prefix = matchedPrefix || '.'
 const isSewa = checkSewaGroup(m.chat, sewa)
 
 // =========================================
@@ -816,10 +818,10 @@ Furina.ev.emit('messages.upsert', msg)
         const pes = (m.mtype === 'conversation' && m.message.conversation) ? m.message.conversation : (m.mtype == 'imageMessage') && m.message.imageMessage.caption ? m.message.imageMessage.caption : (m.mtype == 'videoMessage') && m.message.videoMessage.caption? m.message.videoMessage.caption : (m.mtype == 'extendedTextMessage') && m.message.extendedTextMessage.text ? m.message.extendedTextMessage.text: ' '
         const messagesC = pes.slice(0).trim()
         const content = JSON.stringify(m.message)
-        const isCmd = body.startsWith(prefix)
+        const isCmd = Boolean(matchedPrefix)
         const from = m.key.remoteJid
         const messagesD = body.slice(0).trim().split(/ +/).shift().toLowerCase()
-        const command = body.replace(prefix, '').trim().split(/ +/).shift().toLowerCase()
+        const command = matchedPrefix ? body.slice(matchedPrefix.length).trim().split(/ +/).shift().toLowerCase() : ''
         const args = body.trim().split(/ +/).slice(1)
         const pushname = m.pushName || "Furina User"
 
@@ -6006,7 +6008,7 @@ if (!m.key.fromMe && budy.startsWith(prefix)) {
     const user = registeredUsers.find(u => u.id === m.sender);
     const isRegistered = !!user;
 
-    if (!isRegistered && !['daftar', 'automaticreg'].includes(command)) {
+    if (/^[a-z0-9]/i.test(command) && !isRegistered && !['daftar', 'automaticreg'].includes(command)) {
         const userId = m.sender.split('@')[0];
         
         let bodyText = `👋 Halo kak, anda belum bisa mengakses bot nih daftar dulu ya.\n\n` +
