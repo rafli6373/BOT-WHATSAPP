@@ -220,34 +220,78 @@ function getGempaId(gempa) {
 }
 
 function formatGempaMessage(gempa) {
+    const dirasakan = String(gempa.Dirasakan || '').trim() || 'Tidak ada laporan dirasakan'
     return `🌍 *Info Gempa Terkini — BMKG*\n\n` +
-        `> 📅 Tanggal: *${gempa.Tanggal}*\n` +
-        `> 🕐 Jam: *${gempa.Jam}*\n` +
-        `> 📐 Koordinat: *${gempa.Coordinates}*\n` +
-        `> 📍 Lintang: *${gempa.Lintang}*\n` +
-        `> 📍 Bujur: *${gempa.Bujur}*\n` +
-        `> 💥 Magnitude: *${gempa.Magnitude}*\n` +
-        `> 🔽 Kedalaman: *${gempa.Kedalaman}*\n` +
-        `> 🗺️ Wilayah: *${gempa.Wilayah}*\n` +
-        `> ⚠️ Potensi: *${gempa.Potensi}*\n` +
-        `> 🏠 Dirasakan: *${gempa.Dirasakan}*\n\n` +
+        `> 📅 Tanggal: *${gempa.Tanggal || '-'}*\n` +
+        `> 🕐 Jam: *${gempa.Jam || '-'}*\n` +
+        `> 📐 Koordinat: *${gempa.Coordinates || '-'}*\n` +
+        `> 📍 Lintang: *${gempa.Lintang || '-'}*\n` +
+        `> 📍 Bujur: *${gempa.Bujur || '-'}*\n` +
+        `> 💥 Magnitude: *${gempa.Magnitude || '-'}*\n` +
+        `> 🔽 Kedalaman: *${gempa.Kedalaman || '-'}*\n` +
+        `> 🗺️ Wilayah: *${gempa.Wilayah || '-'}*\n` +
+        `> ⚠️ Potensi: *${gempa.Potensi || '-'}*\n` +
+        `> 🏠 Dirasakan: *${dirasakan}*\n\n` +
         `_Sumber: BMKG Indonesia_`
+}
+
+function isValidImageBuffer(buf, contentType = '') {
+    if (!Buffer.isBuffer(buf) || buf.length < 512) return false
+    const ct = String(contentType || '').toLowerCase()
+    if (ct && (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain'))) {
+        return false
+    }
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
+    const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    const isWebp = buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP'
+    const isGif = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38
+    return isJpeg || isPng || isWebp || isGif
+}
+
+async function fetchShakemapBuffer(shakemap) {
+    const fileName = String(shakemap || '').trim().replace(/^\/+/, '')
+    if (!fileName) return null
+
+    const candidates = [
+        `https://bmkg-content-inatews.storage.googleapis.com/${fileName}`,
+        `https://static.bmkg.go.id/${fileName}`,
+        `https://data.bmkg.go.id/DataMKG/TEWS/${fileName}`
+    ]
+
+    for (const url of candidates) {
+        try {
+            const res = await axios.get(url, {
+                responseType: 'arraybuffer',
+                timeout: 15000,
+                headers: {
+                    'User-Agent': 'BMKG-InfoGempa/1.0',
+                    'Accept': 'image/jpeg,image/png,image/webp,image/*;q=0.8'
+                }
+            })
+            const buf = Buffer.from(res.data)
+            if (isValidImageBuffer(buf, res.headers?.['content-type'])) {
+                return buf
+            }
+        } catch {
+            // Lanjut ke mirror BMKG berikutnya
+        }
+    }
+    return null
 }
 
 async function sendAutoGempa(sock, groupId, gempa) {
     const textGempa = formatGempaMessage(gempa)
     if (gempa.Shakemap) {
-        const shakemapUrl = `https://data.bmkg.go.id/DataMKG/TEWS/${gempa.Shakemap}`
         try {
-            const imageResponse = await axios.get(shakemapUrl, {
-                responseType: 'arraybuffer',
-                timeout: 15000
-            })
-            await sock.sendMessage(groupId, {
-                image: Buffer.from(imageResponse.data),
-                caption: textGempa
-            })
-            return
+            const imageBuffer = await fetchShakemapBuffer(gempa.Shakemap)
+            if (imageBuffer) {
+                await sock.sendMessage(groupId, {
+                    image: imageBuffer,
+                    caption: textGempa
+                })
+                return
+            }
+            console.warn(`[Auto Gempa] Shakemap ${gempa.Shakemap} tidak valid/tidak tersedia, kirim teks saja.`)
         } catch (error) {
             if (isConnectionClosedErr(error)) throw error
             console.error(`[Auto Gempa] Gagal mengirim shakemap ke ${groupId}:`, error?.message || error)
@@ -14989,29 +15033,16 @@ case 'earthquake': {
 
     try {
         const g = await fetchLatestGempa()
-        const shakemapUrl = g.Shakemap
-            ? `https://data.bmkg.go.id/DataMKG/TEWS/${g.Shakemap}`
-            : null
         const textGempa = formatGempaMessage(g)
 
         await Furina.sendMessage(m.chat, { react: { text: "✅", key: m.key } })
 
-        if (shakemapUrl) {
-            try {
-                const imgRes = await axios.get(shakemapUrl, {
-                    responseType: "arraybuffer",
-                    timeout: 15000,
-                });
-                const buff = Buffer.from(imgRes.data);
-                
-                // Kirim gambar (Shakemap) beserta caption info gempa
-                await Furina.sendMessage(m.chat, { image: buff, caption: textGempa }, { quoted: m });
-            } catch (err) {
-                // Jika gambar gagal dimuat, kirim teksnya saja
-                replyFurina(textGempa);
-            }
+        const buff = g.Shakemap ? await fetchShakemapBuffer(g.Shakemap) : null
+        if (buff) {
+            // Kirim gambar (Shakemap) beserta caption info gempa
+            await Furina.sendMessage(m.chat, { image: buff, caption: textGempa }, { quoted: m });
         } else {
-            // Jika tidak ada link shakemap, kirim teksnya saja
+            // Jika gambar tidak tersedia/tidak valid, kirim teksnya saja
             replyFurina(textGempa);
         }
     } catch (e) {
