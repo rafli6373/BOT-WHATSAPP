@@ -145,7 +145,7 @@ const { videoenhancer } = require('./fitur/hdvid')
 const { hdr } = require('./scrape/iloveimg.js')
 const { generateDynamicQris, generateQrisImageBuffer } = require('./lib/qrisGenerator')
 const { searchDuckDuckGo } = require('./lib/duckduckgo')
-const { aiSearch, searchImage, webSearch } = require('./lib/braveSearch')
+const { aiSearch, searchImage } = require('./lib/braveSearch')
 const vm = require('node:vm')
 const twemojiRenderer = require('twemoji')
 const owner = JSON.parse(fs.readFileSync('./database/owner.json'))
@@ -39656,24 +39656,13 @@ case 'google': {
     await Furina.sendMessage(m.chat, { text: '🔎 Sedang mencari informasi...' }, { quoted: m })
 
     try {
-        let results = []
-        let engineLabel = '🔎 *WEB SEARCH*'
-
-        try {
-            results = await webSearch(text, 5)
-            engineLabel = '🔎 *WEB SEARCH (Brave)*'
-        } catch (braveErr) {
-            console.warn('[WEB SEARCH] Brave Search gagal, mencoba fallback DuckDuckGo:', braveErr.message)
-            results = await searchDuckDuckGo(text, 5)
-            engineLabel = '🦆 *DUCKDUCKGO SEARCH*'
-        }
-
+        const results = await searchDuckDuckGo(text, 5)
         if (!results.length) {
             return replyFurina('🔍 Tidak ada hasil yang ditemukan.')
         }
 
         const message = [
-            engineLabel,
+            '🦆 *DUCKDUCKGO SEARCH*',
             `📌 *Query:* ${text}`,
             '',
             ...results.flatMap((item, index) => [
@@ -39686,9 +39675,9 @@ case 'google': {
 
         await Furina.sendMessage(m.chat, { text: message.trim() }, { quoted: m })
     } catch (err) {
-        console.error('Web search error:', err?.message || err)
+        console.error('DuckDuckGo search error:', err?.message || err)
         const reason = err?.code === 'DDG_CAPTCHA'
-            ? 'Mesin pencari menolak permintaan otomatis (CAPTCHA) dan API pencarian cadangan belum tersedia.'
+            ? 'DuckDuckGo sedang memblokir pencarian otomatis dari server (CAPTCHA).'
             : 'Terjadi kendala saat mencari. Silakan coba lagi.'
         await replyFurina(`❌ ${reason}`)
     }
