@@ -28763,43 +28763,49 @@ case 'nulisbuku': {
 }
 break
 	case 'ytstalk': case 'youtubestalk': case 'stalkyt': {
-    if (!text) return replyFurina(`Contoh penggunaan: ${prefix}youtubestalk Yuuyamada110l`);
-    replyFurina('⏳ Sedang mengambil info YouTube...');
+    if (!text) return replyFurina(`Contoh penggunaan: ${prefix + command} windahbasudara`);
+    await replyFurina('⏳ Sedang mengambil info YouTube...');
     try {
-        ;
-        const url = `https://api.elrayyxml.web.id/api/stalker/youtube?username=${encodeURIComponent(text)}`;
-        const { data } = await axios.get(url);
+        const { youtubeStalk } = require('./scrape/ytstalk');
+        const data = await youtubeStalk(text, 5);
 
-        if (!data.status) return replyFurina('❌ Channel tidak ditemukan atau API error.');
+        if (!data.status) return replyFurina(`❌ ${data.message || 'Channel YouTube tidak ditemukan.'}`);
 
-        const channel = data.result.channel;
-        const videos = data.result.latest_videos;
+        const channel = data.channel;
+        const videos = data.latestVideos || [];
 
         let caption = `📺 *YouTube Stalker*\n\n`;
-        caption += `👤 Username: ${channel.username}\n`;
+        caption += `👤 Channel: ${channel.username}\n`;
         caption += `🔔 Subscribers: ${channel.subscriberCount}\n`;
-        caption += `🎥 Video: ${channel.videoCount}\n`;
+        caption += `🎥 Total Video: ${channel.videoCount}\n`;
         caption += `📝 Deskripsi: ${channel.description || '-'}\n`;
-        caption += `🔗 Link: ${channel.channelUrl}\n\n`;
-        caption += `📌 *5 Video Terbaru:*\n`;
+        caption += `🔗 Link: ${channel.channelUrl}`;
 
-        videos.slice(0, 5).forEach((v, i) => {
-            caption += `\n${i + 1}. ${v.title}\n`;
-            caption += `⏱️ Durasi: ${v.duration}\n`;
-            caption += `👁️ Views: ${v.viewCount}\n`;
-            caption += `🕒 Dipublikasikan: ${v.publishedTime}\n`;
-            caption += `🔗 ${v.videoUrl}\n`;
-        });
+        if (videos.length > 0) {
+            caption += `\n\n📌 *${videos.length} Video Terbaru:*\n`;
+            videos.forEach((v, i) => {
+                caption += `\n${i + 1}. *${v.title}*\n`;
+                caption += `⏱️ Durasi: ${v.duration}\n`;
+                caption += `👁️ Views: ${v.viewCount}\n`;
+                caption += `🕒 Dipublikasikan: ${v.publishedTime}\n`;
+                caption += `🔗 ${v.videoUrl}\n`;
+            });
+        }
 
-        await Furina.sendMessage(m.chat, {
-            image: { url: channel.avatarUrl || global.thumb },
-            caption: caption
-        });
+        if (channel.avatarBuffer) {
+            await Furina.sendMessage(m.chat, {
+                image: channel.avatarBuffer,
+                caption: caption.trim()
+            }, { quoted: m });
+        } else {
+            await replyFurina(caption.trim());
+        }
     } catch (err) {
-        console.error(err);
-        replyFurina('❌ Gagal mengambil info channel YouTube.');
+        console.error('[YTSTALK ERROR]', err?.message || err);
+        await replyFurina('❌ Gagal mengambil info channel YouTube.');
     }
 }
+break;
 case 'fakestory': {
     ;
     const FormData = require('form-data');
