@@ -2699,11 +2699,15 @@ async function FurinaAutoTextToImage(prompt, targetMessage = null) {
 
 
         await setStatusReaction('✅');
-        return true;
+        return { ok: true };
     } catch (error) {
         console.error('[AutoAIGC text-to-image] Gagal:', error?.message || error);
         await setStatusReaction('❌');
-        return false;
+        return {
+            ok: false,
+            code: error?.code || 'BING_ERROR',
+            message: error?.message || 'Generasi gambar gagal.'
+        };
     }
 }
 
@@ -3860,7 +3864,13 @@ if (m.isGroup && isAutoAiGc && !isAutosimi && !m.key.fromMe && !isCmd) {
             return;
         }
         const generated = await FurinaAutoTextToImage(imagePrompt, m);
-        if (!generated) await replyFurina('❌ Gagal membuat gambar. Coba lagi nanti atau periksa log terminal.');
+        if (!generated?.ok) {
+            if (generated?.code === 'BING_PROMPT_BLOCKED') {
+                await replyFurina(`⚠️ *Prompt Ditolak Bing Image Creator*\n\n${generated.message}`);
+            } else {
+                await replyFurina(`❌ *Gagal membuat gambar:*\n${generated?.message || 'Coba lagi nanti atau periksa log terminal.'}`);
+            }
+        }
         return;
     }
 
