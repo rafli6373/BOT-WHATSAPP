@@ -48,13 +48,12 @@ async function responseToBuffer(response) {
 }
 
 function randomResidentialIP() {
-    const ranges = [[1, 50], [60, 100], [110, 150], [160, 190], [200, 220]];
-    const pick = arr => arr[Math.floor(Math.random() * arr.length)];
-    const range = pick(ranges);
-    const a = Math.floor(Math.random() * (range[1] - range[0])) + range[0];
-    const b = Math.floor(Math.random() * 255);
-    const c = Math.floor(Math.random() * 255);
-    const d = Math.floor(Math.random() * 254) + 1;
+    // Gunakan hanya blok ISP residensial publik AS yang bersih (hindari IP private 10.x/172.16-31.x, loopback 127.x, & region terblokir)
+    const cleanFirstOctets = [24, 47, 67, 68, 71, 73, 75, 76, 98, 108, 174];
+    const a = cleanFirstOctets[Math.floor(Math.random() * cleanFirstOctets.length)];
+    const b = Math.floor(Math.random() * 200) + 20;
+    const c = Math.floor(Math.random() * 250) + 1;
+    const d = Math.floor(Math.random() * 250) + 2;
     return `${a}.${b}.${c}.${d}`;
 }
 
@@ -87,32 +86,34 @@ function createBingError(message, code, retryable = false) {
     return err;
 }
 
-// Deteksi error dari seluruh HTML Bing (bukan hanya 1000 karakter pertama karena #girer berada di ~350KB)
+// Deteksi error dari kontainer error aktif (#girer) di HTML Bing
+// PENTING: Halaman /ai-image-generator memuat teks template dialog tersembunyi ("This prompt has been blocked", dll.)
+// pada setiap halaman normal, jadi WAJIB hanya cek saat elemen aktif id="girer" benar-benar dirender!
 function detectBingHtmlError(html) {
     if (!html || typeof html !== 'string') return null;
 
-    // 1. Prompt / hasil gambar diblokir kebijakan konten Bing (JANGAN ulangi di rt=3 atau cookie lain agar akun tidak kena suspend)
-    if (
-        /data-clarity-tag="BlockedByContentPolicy"/i.test(html) ||
-        /data-gen-type="policy"/i.test(html) ||
-        /id="girer"[^>]*class="[^"]*block_icon/i.test(html) ||
-        /This prompt has been blocked/i.test(html) ||
-        /Unsafe image content detected/i.test(html) ||
-        /Prompt ini telah diblokir/i.test(html) ||
-        /Konten gambar tidak aman terdeteksi/i.test(html)
-    ) {
-        return createBingError(
-            'Prompt ditolak oleh filter kebijakan konten Bing Image Creator. Coba ganti atau perhalus istilah sensitif pada prompt.',
-            'BING_PROMPT_BLOCKED',
-            false
-        );
-    }
-
-    // 2. Hanya periksa kontainer error aktif (#girer) agar tidak salah baca template tersembunyi
     const girerIdx = html.indexOf('id="girer"');
-    const activeErrZone = girerIdx !== -1 ? html.slice(Math.max(0, girerIdx - 100), girerIdx + 1500) : '';
+    if (girerIdx !== -1) {
+        const activeErrZone = html.slice(Math.max(0, girerIdx - 120), girerIdx + 1800);
 
-    if (activeErrZone) {
+        // 1. Prompt / hasil gambar diblokir kebijakan konten Bing (JANGAN ulangi di rt=3 atau cookie lain agar akun tidak kena suspend)
+        if (
+            /data-clarity-tag="BlockedByContentPolicy"/i.test(activeErrZone) ||
+            /data-gen-type="policy"/i.test(activeErrZone) ||
+            /id="girer"[^>]*class="[^"]*block_icon/i.test(activeErrZone) ||
+            /This prompt has been blocked/i.test(activeErrZone) ||
+            /Unsafe image content detected/i.test(activeErrZone) ||
+            /Prompt ini telah diblokir/i.test(activeErrZone) ||
+            /Konten gambar tidak aman terdeteksi/i.test(activeErrZone)
+        ) {
+            return createBingError(
+                'Prompt ditolak oleh filter kebijakan konten Bing Image Creator. Coba ganti atau perhalus istilah sensitif pada prompt.',
+                'BING_PROMPT_BLOCKED',
+                false
+            );
+        }
+
+        // 2. Kuota/antrean penuh atau region dibatasi
         if (/high demand|high volume|unable to create right now|unable to process new requests/i.test(activeErrZone)) {
             return createBingError(
                 'Server Bing Image Creator sedang penuh atau kuota akun ini habis sementara.',
@@ -145,8 +146,8 @@ function detectBingHtmlError(html) {
         }
     }
 
-    // 3. Sesi login habis / diminta Sign In
-    if (/Sign in to create|Masuk untuk membuat|href="\/fd\/auth\/signin/i.test(html)) {
+    // 3. Halaman benar-benar dialihkan ke Microsoft Sign-In (bukan teks template tersembunyi di /ai-image-generator)
+    if (/<title>\s*(?:Sign in|Masuk)\b/i.test(html) || /login\.live\.com\/login\.srf/i.test(html)) {
         return createBingError(
             'Sesi cookie Bing kedaluwarsa (diminta login ulang).',
             'BING_COOKIE_EXPIRED',
@@ -327,6 +328,7 @@ class BingImageCreator {
         } else {
             this.cookie = `_U=${trimmedCookie}`;
         }
+        this.clientIp = randomResidentialIP();
     }
 
     buildCookie(extraCookies = '') {
@@ -345,8 +347,8 @@ class BingImageCreator {
             origin: BING_URL,
             referer: `${BING_URL}/images/create/ai-image-generator`,
             'user-agent': BING_USER_AGENT,
-            'x-forwarded-for': randomResidentialIP(),
-            'x-real-ip': randomResidentialIP(),
+            'x-forwarded-for': this.clientIp,
+            'x-real-ip': this.clientIp,
             cookie: this.buildCookie(extraCookies)
         };
     }
@@ -392,7 +394,7 @@ class BingImageCreator {
             if ([301, 302, 303].includes(createResponse.status)) {
                 const redirectLocation = createResponse.headers.get('location');
                 if (redirectLocation) {
-                    if (/\/fd\/auth\/signin|login\.live\.com|\/images\/create\/ai-image-generator/i.test(redirectLocation)) {
+                    if (/\/fd\/auth\/signin|login\.live\.com/i.test(redirectLocation)) {
                         throw createBingError(
                             'Sesi cookie Bing kedaluwarsa atau ditolak. Perbarui cookie di BING_COOKIES.',
                             'BING_COOKIE_EXPIRED',
@@ -402,30 +404,39 @@ class BingImageCreator {
                     const redirectUrl = new URL(redirectLocation, BING_URL);
                     const idFromRedirect = redirectUrl.searchParams.get('id');
                     if (idFromRedirect) {
-                        // Kunjungi queue page dengan redirect manual agar langsung mendeteksi cookie expired (redirect ke /ai-image-generator)
-                        const queueResp = await fetchWithTimeout(redirectUrl.toString(), {
-                            headers: this.getHeaders(sessionCookies),
-                            redirect: 'manual',
-                            timeout: 60000
-                        }).catch(() => null);
+                        // Ikuti hop redirect antrean (termasuk canonical /images/create/ai-image-generator?q=...&id=...) sambil mengumpulkan Set-Cookie
+                        let nextQueueUrl = redirectUrl.toString();
+                        for (let hop = 0; hop < 4; hop++) {
+                            const queueResp = await fetchWithTimeout(nextQueueUrl, {
+                                headers: this.getHeaders(sessionCookies),
+                                redirect: 'manual',
+                                timeout: 60000
+                            }).catch(() => null);
+                            if (!queueResp) break;
 
-                        if (queueResp) {
-                            const qLoc = queueResp.headers?.get?.('location') || '';
-                            if ([301, 302, 303].includes(queueResp.status) && /\/images\/create\/ai-image-generator|\/fd\/auth\/signin|login\.live\.com/i.test(qLoc)) {
-                                throw createBingError(
-                                    'Sesi cookie Bing kedaluwarsa (dialihkan ke halaman login saat membuka antrean).',
-                                    'BING_COOKIE_EXPIRED',
-                                    true
-                                );
-                            }
                             const queueCookies = extractSessionCookies(queueResp);
                             if (queueCookies) sessionCookies = sessionCookies ? `${sessionCookies}; ${queueCookies}` : queueCookies;
+
+                            const qLoc = queueResp.headers?.get?.('location') || '';
+                            if ([301, 302, 303].includes(queueResp.status) && qLoc) {
+                                if (/\/fd\/auth\/signin|login\.live\.com/i.test(qLoc)) {
+                                    throw createBingError(
+                                        'Sesi cookie Bing kedaluwarsa (dialihkan ke login Microsoft).',
+                                        'BING_COOKIE_EXPIRED',
+                                        true
+                                    );
+                                }
+                                nextQueueUrl = new URL(qLoc, BING_URL).toString();
+                                continue;
+                            }
+
                             if (queueResp.status === 200) {
                                 const queueHtml = await queueResp.text().catch(() => '');
                                 const queueErr = detectBingHtmlError(queueHtml);
                                 if (queueErr) throw queueErr;
                             }
                             console.log(`[BingImage] requestId=${idFromRedirect} queueStatus=${queueResp.status}`);
+                            break;
                         }
 
                         requestId = idFromRedirect;
