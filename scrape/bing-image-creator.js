@@ -10,6 +10,64 @@ try {
 
 const BING_URL = 'https://www.bing.com';
 const BING_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const BING_ASPECT_RATIOS = {
+    '1:1': { ar: 1, label: '1:1 (Square)' },
+    'square': { ar: 1, label: '1:1 (Square)' },
+    'kotak': { ar: 1, label: '1:1 (Square)' },
+    'persegi': { ar: 1, label: '1:1 (Square)' },
+    '7:4': { ar: 2, label: '7:4 (Landscape)' },
+    '16:9': { ar: 2, label: '7:4 (Landscape)' },
+    'landscape': { ar: 2, label: '7:4 (Landscape)' },
+    'horizontal': { ar: 2, label: '7:4 (Landscape)' },
+    'lebar': { ar: 2, label: '7:4 (Landscape)' },
+    '4:7': { ar: 3, label: '4:7 (Portrait)' },
+    '9:16': { ar: 3, label: '4:7 (Portrait)' },
+    'portrait': { ar: 3, label: '4:7 (Portrait)' },
+    'potret': { ar: 3, label: '4:7 (Portrait)' },
+    'vertical': { ar: 3, label: '4:7 (Portrait)' },
+    'vertikal': { ar: 3, label: '4:7 (Portrait)' },
+    '3:2': { ar: 4, label: '3:2 (Horizontal)' },
+    '2:3': { ar: 5, label: '2:3 (Vertical)' }
+};
+
+function parseAspectRatioFromPrompt(rawInput) {
+    const trimmed = String(rawInput || '').trim();
+    const defaultResult = { prompt: trimmed, ar: 1, label: '1:1 (Default)', explicit: false };
+    if (!trimmed) return defaultResult;
+
+    const ratioTokenPattern = '(1:1|7:4|16:9|4:7|9:16|3:2|2:3|square|kotak|persegi|landscape|horizontal|lebar|portrait|potret|vertical|vertikal)';
+
+    // Jika user hanya mengetik ukurannya saja tanpa prompt (mis. "buatkan gambar 4:7")
+    const onlyRatio = trimmed.match(new RegExp(`^(?:--?ar\\s+|ukuran\\s+|rasio\\s+|ratio\\s+)?${ratioTokenPattern}$`, 'i'));
+    if (onlyRatio) {
+        const picked = BING_ASPECT_RATIOS[onlyRatio[1].toLowerCase()];
+        return { prompt: '', ar: picked.ar, label: picked.label, explicit: true };
+    }
+
+    // Format di awal: "4:7 pemandangan gunung", "--ar 16:9 pantai", "ukuran portrait kucing"
+    const leading = trimmed.match(new RegExp(`^(?:--?ar\\s+|ukuran\\s+|rasio\\s+|ratio\\s+)?${ratioTokenPattern}(?:\\s*[:|\\-,]\\s*|\\s+)(.+)$`, 'is'));
+    if (leading) {
+        const picked = BING_ASPECT_RATIOS[leading[1].toLowerCase()];
+        return { prompt: leading[2].trim(), ar: picked.ar, label: picked.label, explicit: true };
+    }
+
+    // Format di akhir pakai pipe: "pemandangan gunung | 4:7"
+    const trailingPipe = trimmed.match(new RegExp(`^(.+?)\\s*\\|\\s*(?:ukuran\\s+|rasio\\s+|ratio\\s+)?${ratioTokenPattern}\\s*$`, 'is'));
+    if (trailingPipe) {
+        const picked = BING_ASPECT_RATIOS[trailingPipe[2].toLowerCase()];
+        return { prompt: trailingPipe[1].trim(), ar: picked.ar, label: picked.label, explicit: true };
+    }
+
+    // Format di akhir pakai kata kunci: "pemandangan gunung ukuran 4:7" / "--ar 16:9"
+    const trailingFlag = trimmed.match(new RegExp(`^(.+?)\\s+(?:--?ar|ukuran|rasio|ratio)\\s+${ratioTokenPattern}\\s*$`, 'is'));
+    if (trailingFlag) {
+        const picked = BING_ASPECT_RATIOS[trailingFlag[2].toLowerCase()];
+        return { prompt: trailingFlag[1].trim(), ar: picked.ar, label: picked.label, explicit: true };
+    }
+
+    return defaultResult;
+}
+
 const DEAD_COOKIE_TTL_MS = 30 * 60 * 1000;
 const deadCookies = new Map();
 let lastWorkingCookie = null;
@@ -231,7 +289,7 @@ function shuffle(values) {
 }
 
 class BingImageCreator {
-    static async createImageWithCookiePool(prompt) {
+    static async createImageWithCookiePool(prompt, options = {}) {
         const allCookies = getCookiePool();
         if (!allCookies.length) {
             throw new Error('Pool cookie Bing kosong. Isi BING_COOKIES sebagai JSON array atau BING_COOKIE_1, BING_COOKIE_2, dan seterusnya di .env.');
@@ -242,7 +300,7 @@ class BingImageCreator {
         for (let index = 0; index < cookies.length; index++) {
             const candidate = cookies[index];
             try {
-                const urls = await new BingImageCreator(candidate).createImage(prompt);
+                const urls = await new BingImageCreator(candidate).createImage(prompt, options);
                 lastWorkingCookie = candidate;
                 return urls;
             } catch (error) {
@@ -361,9 +419,12 @@ class BingImageCreator {
         return [...new Set(imageUrls)];
     }
 
-    async createImage(prompt) {
+    async createImage(prompt, options = {}) {
         const cleanPrompt = String(prompt || '').trim();
         if (!cleanPrompt) throw new Error('Prompt gambar kosong.');
+
+        const rawAr = Number(options?.aspectRatio ?? options?.ar ?? 1);
+        const arParam = Number.isInteger(rawAr) && rawAr >= 1 && rawAr <= 5 ? rawAr : 1;
 
         const encodedPrompt = encodeURIComponent(cleanPrompt);
         const body = new URLSearchParams({ q: cleanPrompt, qa: 'ds' }).toString();
@@ -374,7 +435,7 @@ class BingImageCreator {
         let lastRtError = null;
 
         for (const rt of rtParams) {
-            const createUrl = `${BING_URL}/images/create?q=${encodedPrompt}&rt=${rt}&FORM=GENCRE`;
+            const createUrl = `${BING_URL}/images/create?q=${encodedPrompt}&rt=${rt}&FORM=GENCRE&ar=${arParam}`;
             const createResponse = await fetchWithTimeout(createUrl, {
                 method: 'POST',
                 headers: {
@@ -492,7 +553,7 @@ class BingImageCreator {
             );
         }
 
-        const resultsUrl = `${BING_URL}/images/create/async/results/${requestId}?q=${encodedPrompt}`;
+        const resultsUrl = `${BING_URL}/images/create/async/results/${requestId}?q=${encodedPrompt}&ar=${arParam}`;
         console.log(`[BingImage] Polling: ${resultsUrl}`);
 
         const deadline = Date.now() + 180000;
@@ -551,5 +612,8 @@ class BingImageCreator {
         throw createBingError('Bing tidak menyelesaikan generasi dalam 3 menit.', 'BING_TIMEOUT', false);
     }
 }
+
+BingImageCreator.BING_ASPECT_RATIOS = BING_ASPECT_RATIOS;
+BingImageCreator.parseAspectRatioFromPrompt = parseAspectRatioFromPrompt;
 
 module.exports = BingImageCreator;

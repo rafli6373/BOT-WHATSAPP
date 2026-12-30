@@ -2651,9 +2651,16 @@ async function FurinaAutoVisionAI(sourceMsg, question = '') {
     }
 }
 
-async function FurinaAutoTextToImage(prompt, targetMessage = null) {
-    const safePrompt = String(prompt || '').trim();
-    if (!safePrompt) return false;
+async function FurinaAutoTextToImage(prompt, targetMessage = null, options = {}) {
+    const BingImageCreator = require('./scrape/bing-image-creator');
+    const parsed = options && typeof options.ar === 'number'
+        ? { prompt: String(prompt || '').trim(), ar: options.ar, label: options.label || '1:1 (Default)' }
+        : BingImageCreator.parseAspectRatioFromPrompt(prompt);
+
+    const safePrompt = parsed.prompt;
+    const ar = parsed.ar || 1;
+    const ratioLabel = parsed.label || '1:1 (Default)';
+    if (!safePrompt) return { ok: false, code: 'EMPTY_PROMPT', message: 'Prompt gambar kosong.' };
 
     const statusMessage = targetMessage || m;
     const targetChat = statusMessage?.chat;
@@ -2666,40 +2673,91 @@ async function FurinaAutoTextToImage(prompt, targetMessage = null) {
 
     await setStatusReaction('⏳');
     try {
-        const BingImageCreator = require('./scrape/bing-image-creator');
-        const imageUrls = await BingImageCreator.createImageWithCookiePool(safePrompt);
+        const imageUrls = await BingImageCreator.createImageWithCookiePool(safePrompt, { aspectRatio: ar });
         if (!Array.isArray(imageUrls) || !imageUrls.length) {
             throw new Error('Bing tidak mengembalikan gambar.');
         }
 
-        // Gunakan BingImageCreator.downloadImage agar cookie _U ikut dikirim ke Bing CDN
-        // (tanpa cookie, server datacenter dapat 412 dari tse*.mm.bing.net)
-        const imageBuffer = await BingImageCreator.downloadImage(imageUrls[0]);
+        // Download semua gambar hasil Bing (biasanya 4 gambar) secara paralel
+        const targetUrls = imageUrls.slice(0, 4);
+        const downloaded = await Promise.allSettled(
+            targetUrls.map(url => BingImageCreator.downloadImage(url))
+        );
 
-        if (imageBuffer.length < 1000) throw new Error('File gambar hasil generasi terlalu kecil.');
-        const normalizedImage = await normalizeImageForCatbox(imageBuffer);
-        const imageMetadata = await require('sharp')(normalizedImage).metadata();
-        if (imageMetadata.width < 256 || imageMetadata.height < 256) {
-            throw new Error(`Resolusi hasil terlalu rendah: ${imageMetadata.width}x${imageMetadata.height}`);
+        const validBuffers = [];
+        for (const item of downloaded) {
+            if (item.status === 'fulfilled' && Buffer.isBuffer(item.value) && item.value.length >= 1000) {
+                validBuffers.push(item.value);
+            }
         }
 
-        // Catbox upload bersifat opsional — jika gagal, kirim gambar langsung
-        let catboxUrl = null;
-        try {
-            catboxUrl = await uploadCatbox(normalizedImage, 'autoaigc-generated.png', 'image/png');
-        } catch (catboxError) {
-            console.warn('[AutoAIGC text-to-image] Catbox gagal, kirim gambar langsung:', catboxError?.message);
+        if (!validBuffers.length) {
+            throw new Error('Semua gambar hasil Bing gagal diunduh.');
         }
-        const hasCatboxUrl = typeof catboxUrl === 'string' && /^https?:\/\//i.test(catboxUrl.trim());
 
+        // Jika hasil >= 2 gambar, kirim sebagai carousel geser kanan-kiri
+        if (validBuffers.length >= 2) {
+            const cards = [];
+            for (const [index, imgBuf] of validBuffers.entries()) {
+                try {
+                    const media = await prepareWAMessageMedia(
+                        { image: imgBuf },
+                        { upload: Furina.waUploadToServer }
+                    );
+                    cards.push({
+                        header: proto.Message.InteractiveMessage.Header.create({
+                            ...media,
+                            title: `Gambar ${index + 1} dari ${validBuffers.length}`,
+                            hasMediaAttachment: true
+                        }),
+                        body: {
+                            text: `🎨 *Auto AI Image (${index + 1}/${validBuffers.length})*\n📐 *Ukuran:* ${ratioLabel}\n📝 *Prompt:* ${safePrompt}`
+                        },
+                        nativeFlowMessage: { buttons: [] }
+                    });
+                } catch (cardErr) {
+                    console.warn(`[AutoAIGC text-to-image] Gagal menyiapkan kartu carousel #${index + 1}:`, cardErr?.message);
+                }
+            }
+
+            if (cards.length >= 2) {
+                const carousel = generateWAMessageFromContent(
+                    targetChat,
+                    {
+                        viewOnceMessage: {
+                            message: {
+                                interactiveMessage: {
+                                    body: {
+                                        text: `🎨 *Auto AI Image — ${cards.length} Hasil*\n📐 *Ukuran:* ${ratioLabel}\n📝 *Prompt:* ${safePrompt}\n\n⬅️ _Geser kanan / kiri untuk melihat semua gambar_ ➡️`
+                                    },
+                                    carouselMessage: {
+                                        cards,
+                                        messageVersion: 1
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    { quoted: targetMessage || m }
+                );
+
+                await Furina.relayMessage(targetChat, carousel.message, {
+                    messageId: carousel.key.id
+                });
+
+                await setStatusReaction('✅');
+                return { ok: true, count: cards.length, ratioLabel };
+            }
+        }
+
+        // Fallback jika hanya 1 gambar berhasil diunduh
         await Furina.sendMessage(targetChat, {
-            image: hasCatboxUrl ? { url: catboxUrl.trim() } : normalizedImage,
-            caption: `🎨 *Auto AI Image*\n\n📝 *Prompt:* ${safePrompt}`
+            image: validBuffers[0],
+            caption: `🎨 *Auto AI Image*\n📐 *Ukuran:* ${ratioLabel}\n📝 *Prompt:* ${safePrompt}`
         }, { quoted: targetMessage || m });
 
-
         await setStatusReaction('✅');
-        return { ok: true };
+        return { ok: true, count: 1, ratioLabel };
     } catch (error) {
         console.error('[AutoAIGC text-to-image] Gagal:', error?.message || error);
         await setStatusReaction('❌');
@@ -3858,12 +3916,31 @@ if (m.isGroup && isAutoAiGc && !isAutosimi && !m.key.fromMe && !isCmd) {
     const imageModePrefix = /^(?:buatkan\s+gambar|buat\s+gambar|generate\s+(?:an?\s+)?image|generate\s+gambar|text[-\s]?to[-\s]?image|text2image|gambar:)\s*[:,\-]?\s*/i;
     const imageModeMatch = FurinaChaty.match(imageModePrefix);
     if (imageModeMatch) {
-        const imagePrompt = FurinaChaty.slice(imageModeMatch[0].length).trim();
-        if (!imagePrompt) {
-            await replyFurina('Tulis prompt gambar setelah instruksi, contoh: *buatkan gambar kucing* atau *text2image: kucing*');
+        const rawImagePrompt = FurinaChaty.slice(imageModeMatch[0].length).trim();
+        const BingImageCreator = require('./scrape/bing-image-creator');
+        const parsedImageReq = BingImageCreator.parseAspectRatioFromPrompt(rawImagePrompt);
+        if (!parsedImageReq.prompt) {
+            await replyFurina(
+                `🎨 *AUTO AI IMAGE (Bing Image Creator)*\n\n` +
+                `Tulis deskripsi gambar setelah instruksi. Tanpa ukuran akan otomatis memakai ukuran default (*1:1*).\n\n` +
+                `📐 *Pilihan Ukuran:*\n` +
+                `• \`1:1\` / \`square\` (Default - Kotak)\n` +
+                `• \`7:4\` / \`16:9\` / \`landscape\` (Lebar)\n` +
+                `• \`4:7\` / \`9:16\` / \`portrait\` (Tinggi)\n` +
+                `• \`3:2\` (Horizontal)\n` +
+                `• \`2:3\` (Vertical)\n\n` +
+                `📌 *Contoh:*\n` +
+                `• *buatkan gambar kucing oren lucu* _(otomatis 1:1)_\n` +
+                `• *buatkan gambar 4:7 pemandangan gunung*\n` +
+                `• *buatkan gambar 16:9 kota cyberpunk malam hari*\n` +
+                `• *buatkan gambar kucing astronot | 2:3*`
+            );
             return;
         }
-        const generated = await FurinaAutoTextToImage(imagePrompt, m);
+        const generated = await FurinaAutoTextToImage(parsedImageReq.prompt, m, {
+            ar: parsedImageReq.ar,
+            label: parsedImageReq.label
+        });
         if (!generated?.ok) {
             if (generated?.code === 'BING_PROMPT_BLOCKED') {
                 await replyFurina(`⚠️ *Prompt Ditolak Bing Image Creator*\n\n${generated.message}`);
