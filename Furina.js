@@ -54308,75 +54308,45 @@ case 'capcutdl': {
 
     if (!text) {
         return replyFurina(
-            `Example:\n${prefix + command} https://www.capcut.com/tv2/xxxx`
+            `🎬 *CAPCUT TEMPLATE DOWNLOADER*\n\n` +
+            `📌 *Contoh:*\n${prefix + command} https://www.capcut.com/tv2/YSJavcU7Lf/`
         );
     }
 
     await Furina.sendMessage(m.chat, {
-        react: { text: '⏱️', key: m.key }
+        react: { text: '⏳', key: m.key }
     });
 
     try {
-        ;
+        const { downloadCapcutTemplate } = require('./scrape/capcut');
+        const res = await downloadCapcutTemplate(text, { downloadBuffer: true });
 
-        async function capcut(url) {
-            try {
-                const { data: html } = await axios.get('https://ssccut.com/id/', {
-                    headers: {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0'
-                    }
-                });
-
-                let nonceMatch = html.match(/(?:"|')nonce(?:"|')\s*:\s*(?:"|')([^"']+)(?:"|')/);
-                let nonce = nonceMatch ? nonceMatch[1] : '';
-
-                const params = new URLSearchParams();
-                params.append('action', 'fetch_capcut_content');
-                if (nonce) params.append('nonce', nonce);
-                params.append('url', url);
-
-                const { data } = await axios.post('https://ssccut.com/wp-admin/admin-ajax.php', params.toString(), {
-                    headers: {
-                        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0',
-                        'X-Requested-With': 'XMLHttpRequest',
-                        'Origin': 'https://ssccut.com',
-                        'Referer': 'https://ssccut.com/id/'
-                    }
-                });
-
-                if (data && data.success) {
-                    return {
-                        status: true,
-                        title: data.data.title,
-                        videoUrl: data.data.videoUrl,
-                        thumbnail: data.data.thumbnail,
-                        quality: data.data.quality
-                    };
-                } else {
-                    return { status: false, msg: 'Gagal mendapatkan data dari ssccut' };
-                }
-
-            } catch (e) {
-                return { status: false, msg: e.message };
-            }
-        }
-
-        let res = await capcut(text);
-
-        if (!res || !res.status || !res.videoUrl) {
+        if (!res || !res.status || (!res.videoBuffer && !res.videoUrl)) {
             await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
-            return replyFurina(`❌ Gagal mengambil video CapCut.\n\n*Log:* ${res.msg || 'Link tidak valid atau API error.'}`);
+            return replyFurina(`❌ Gagal mengambil video CapCut.\n\n*Log:* ${res?.msg || 'Link tidak valid atau template tidak tersedia.'}`);
         }
+
+        const statsLine = [
+            res.usageAmount ? `🔁 ${res.usageAmount.toLocaleString('id-ID')} dipakai` : '',
+            res.likeAmount ? `❤️ ${res.likeAmount.toLocaleString('id-ID')}` : ''
+        ].filter(Boolean).join(' • ');
+
+        const captionLines = [
+            `🎬 *CAPCUT TEMPLATE DOWNLOADER*`,
+            ``,
+            `📌 *Judul:* ${res.title || 'Tidak diketahui'}`,
+            res.author ? `👤 *Creator:* ${res.author}` : '',
+            `🎦 *Kualitas:* ${res.quality || 'HD'}${res.duration && res.duration !== '-' ? ` • ⏱️ ${res.duration}` : ''}`,
+            statsLine,
+            ``,
+            `👤 *Request by:* @${m.sender.split('@')[0]}`,
+            `💸 *Cost:* ${biaya} Limit`
+        ].filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''));
 
         await Furina.sendMessage(m.chat, {
-            video: { url: res.videoUrl },
-            caption: `🎬 *CAPCUT DOWNLOADER*\n\n` +
-                     `📌 *Title:* ${res.title || 'Tidak diketahui'}\n` +
-                     `🎦 *Quality:* ${res.quality || 'HD'}\n\n` +
-                     `👤 *Request by:* @${m.sender.split('@')[0]}\n` +
-                     `💸 *Cost:* ${biaya} Limit\n\n` +
-                     ` Furina | MD✨`, 
+            video: res.videoBuffer || { url: res.videoUrl },
+            mimetype: 'video/mp4',
+            caption: captionLines.join('\n'),
             mentions: [m.sender]
         }, { quoted: m });
 
@@ -54387,9 +54357,9 @@ case 'capcutdl': {
         });
 
     } catch (err) {
-        console.log(err);
+        console.error('[CAPCUT ERROR]', err?.message || err);
         await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } });
-        replyFurina('❌ Terjadi kesalahan saat mendownload');
+        replyFurina(`❌ Terjadi kesalahan saat mendownload CapCut: ${err?.message || 'Unknown error'}`);
     }
 }
 break;
