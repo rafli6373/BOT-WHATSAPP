@@ -24,6 +24,15 @@ async function fetchText(url, headers = {}, timeoutMs = 20000) {
     };
 }
 
+async function fetchJson(url, headers = {}, timeoutMs = 20000) {
+    const res = await fetchText(url, { Accept: 'application/json', ...headers }, timeoutMs);
+    let json = null;
+    try {
+        json = JSON.parse(res.data);
+    } catch {}
+    return { status: res.status, json, raw: res.data };
+}
+
 async function downloadVideoBuffer(url, timeoutMs = 45000) {
     if (!url) return null;
     const headers = {
@@ -77,10 +86,15 @@ function formatDurationMs(ms) {
     return m > 0 ? `${m}m ${s}d` : `${s} detik`;
 }
 
+function formatCount(val) {
+    if (val === undefined || val === null || val === '') return '';
+    if (typeof val === 'number') return val > 0 ? val.toLocaleString('id-ID') : '';
+    return String(val).trim();
+}
+
 function extractTemplateDetail(html) {
     if (!html || typeof html !== 'string') return null;
 
-    // 1. JSON resmi di <script id="__MODERN_ROUTER_DATA__">
     const routerMatch = html.match(/<script[^>]*id="__MODERN_ROUTER_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
     if (routerMatch?.[1]) {
         try {
@@ -109,7 +123,6 @@ function extractTemplateDetail(html) {
         } catch {}
     }
 
-    // 2. Fallback: ekstrak langsung URL capcutvod.com + og:title dari HTML
     const vodMatch = html.match(/https?:\/\/[^"'\s<>]+capcutvod\.com[^"'\s<>]+/i);
     if (vodMatch?.[0]) {
         const ogTitle = (html.match(/property="og:title"[^>]*content="([^"]+)"/i) || [])[1] || 'CapCut Template';
@@ -133,56 +146,104 @@ function extractTemplateDetail(html) {
     return null;
 }
 
+async function fetchViaNexray(cleanUrl, { downloadBuffer = true } = {}) {
+    const endpoint = `https://api.nexray.eu.cc/downloader/capcut?url=${encodeURIComponent(cleanUrl)}`;
+    const { status, json } = await fetchJson(endpoint, { 'User-Agent': CAPCUT_UA }, 20000);
+    if (status !== 200 || !json?.status || !json?.result) {
+        throw new Error(json?.message || `Nexray HTTP ${status}`);
+    }
+
+    const r = json.result;
+    const videoUrl = r.url || r.video_url || r.video;
+    if (!videoUrl) {
+        throw new Error('URL video tidak ditemukan pada respons Nexray.');
+    }
+
+    const videoBuffer = downloadBuffer ? await downloadVideoBuffer(videoUrl) : null;
+    const rawDuration = String(r.duration || '').replace(/\s*seconds?/i, ' detik').trim();
+
+    return {
+        status: true,
+        noWatermark: true,
+        provider: 'nexray-nowm',
+        title: String(r.title || 'CapCut Template').trim(),
+        desc: '',
+        author: r.author?.fullname || r.author?.name || '',
+        videoUrl,
+        videoBuffer,
+        thumbnail: r.cover || '',
+        quality: 'HD (Tanpa Watermark)',
+        duration: rawDuration || '-',
+        usageText: formatCount(r.stats?.usage),
+        likeText: formatCount(r.stats?.likes),
+        templateId: String(r.id || '')
+    };
+}
+
+async function fetchViaDirectCapcut(cleanUrl, { downloadBuffer = true } = {}) {
+    const { status, finalUrl, data: html } = await fetchText(cleanUrl, {
+        'User-Agent': CAPCUT_UA,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7'
+    });
+
+    if (status >= 400) {
+        throw new Error(`CapCut mengembalikan HTTP ${status}.`);
+    }
+
+    const detail = extractTemplateDetail(html);
+    if (!detail || !detail.videoUrl) {
+        throw new Error('Video template CapCut tidak ditemukan. Pastikan link mengarah ke template publik CapCut.');
+    }
+
+    const quality = detail.width && detail.height
+        ? `${detail.width}x${detail.height}${detail.ratio ? ` (${detail.ratio})` : ''}`
+        : (detail.ratio || 'HD');
+
+    const videoBuffer = downloadBuffer ? await downloadVideoBuffer(detail.videoUrl) : null;
+
+    return {
+        status: true,
+        noWatermark: false,
+        provider: 'capcut-direct',
+        title: detail.title,
+        desc: detail.desc,
+        author: detail.author,
+        videoUrl: detail.videoUrl,
+        videoBuffer,
+        thumbnail: detail.coverUrl,
+        quality,
+        duration: formatDurationMs(detail.durationMs),
+        usageText: formatCount(detail.usageAmount),
+        likeText: formatCount(detail.likeAmount),
+        templateId: detail.templateId,
+        canonicalUrl: finalUrl
+    };
+}
+
 async function downloadCapcutTemplate(inputUrl, { downloadBuffer = true } = {}) {
     const cleanUrl = extractCapcutUrl(inputUrl);
     if (!cleanUrl) {
         return { status: false, msg: 'Link CapCut tidak valid. Pastikan memakai tautan dari capcut.com.' };
     }
 
+    const errors = [];
+
+    // 1. Prioritas utama: stream HD tanpa watermark (v16-cc.capcut.com via Nexray)
     try {
-        const { status, finalUrl, data: html } = await fetchText(cleanUrl, {
-            'User-Agent': CAPCUT_UA,
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7'
-        });
-
-        if (status >= 400) {
-            return { status: false, msg: `CapCut mengembalikan HTTP ${status}.` };
-        }
-
-        const detail = extractTemplateDetail(html);
-        if (!detail || !detail.videoUrl) {
-            return { status: false, msg: 'Video template CapCut tidak ditemukan. Pastikan link mengarah ke template publik CapCut.' };
-        }
-
-        const quality = detail.width && detail.height
-            ? `${detail.width}x${detail.height}${detail.ratio ? ` (${detail.ratio})` : ''}`
-            : (detail.ratio || 'HD');
-
-        let videoBuffer = null;
-        if (downloadBuffer) {
-            videoBuffer = await downloadVideoBuffer(detail.videoUrl);
-        }
-
-        return {
-            status: true,
-            title: detail.title,
-            desc: detail.desc,
-            author: detail.author,
-            videoUrl: detail.videoUrl,
-            videoBuffer,
-            thumbnail: detail.coverUrl,
-            quality,
-            duration: formatDurationMs(detail.durationMs),
-            usageAmount: detail.usageAmount,
-            likeAmount: detail.likeAmount,
-            playAmount: detail.playAmount,
-            templateId: detail.templateId,
-            canonicalUrl: finalUrl
-        };
+        return await fetchViaNexray(cleanUrl, { downloadBuffer });
     } catch (err) {
-        return { status: false, msg: err?.message || String(err) };
+        errors.push(`NoWM: ${err?.message || err}`);
     }
+
+    // 2. Fallback: ambil langsung dari halaman resmi CapCut
+    try {
+        return await fetchViaDirectCapcut(cleanUrl, { downloadBuffer });
+    } catch (err) {
+        errors.push(`Direct: ${err?.message || err}`);
+    }
+
+    return { status: false, msg: errors.join(' | ') };
 }
 
 module.exports = {

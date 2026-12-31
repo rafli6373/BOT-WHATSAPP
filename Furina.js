@@ -54327,8 +54327,8 @@ case 'capcutdl': {
         }
 
         const statsLine = [
-            res.usageAmount ? `🔁 ${res.usageAmount.toLocaleString('id-ID')} dipakai` : '',
-            res.likeAmount ? `❤️ ${res.likeAmount.toLocaleString('id-ID')}` : ''
+            res.usageText ? `🔁 ${res.usageText} dipakai` : '',
+            res.likeText ? `❤️ ${res.likeText}` : ''
         ].filter(Boolean).join(' • ');
 
         const captionLines = [
