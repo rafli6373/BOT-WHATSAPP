@@ -2596,6 +2596,53 @@ async function normalizeImageForCatbox(buffer) {
     return normalized;
 }
 
+function parseGroqKeysValue(raw) {
+    if (!raw) return [];
+    if (Array.isArray(raw)) {
+        return raw.map(k => String(k || '').trim()).filter(k => k && k !== '-');
+    }
+    const str = String(raw).trim();
+    if (!str || str === '-') return [];
+    if (str.startsWith('[')) {
+        try {
+            const parsed = JSON.parse(str.includes('\\"') ? str.replace(/\\"/g, '"') : str);
+            if (Array.isArray(parsed)) {
+                return parsed.map(k => String(k || '').trim()).filter(k => k && k !== '-');
+            }
+        } catch {}
+    }
+    return str
+        .split(/[\r\n,]+/)
+        .map(k => k.replace(/^["'`\s]+|["'`\s]+$/g, '').trim())
+        .filter(k => k && k !== '-');
+}
+
+function getGroqApiKeys() {
+    const envCandidates = [
+        process.env.GROQ_API_KEYS,
+        process.env.GROQ_API_KEY,
+        process.env['GROQ_API-KEY'],
+        process.env.GROQ_APIKEY,
+        process.env.APIKEY_GROQ
+    ];
+    for (const [name, value] of Object.entries(process.env)) {
+        if (/^GROQ_API_?KEY_\d+$/i.test(name) && value) {
+            envCandidates.push(value);
+        }
+    }
+
+    const envKeys = [...new Set(envCandidates.flatMap(parseGroqKeysValue))];
+    if (envKeys.length > 0) return envKeys;
+
+    return [...new Set(parseGroqKeysValue(global.groqApiKey))];
+}
+
+function pickGroqApiKey() {
+    const keys = getGroqApiKeys();
+    if (!keys.length) return '';
+    return keys[Math.floor(Math.random() * keys.length)];
+}
+
 async function FurinaAutoVisionAI(sourceMsg, question = '') {
     try {
         const target = sourceMsg && sourceMsg.quoted ? sourceMsg.quoted : sourceMsg;
@@ -2605,16 +2652,8 @@ async function FurinaAutoVisionAI(sourceMsg, question = '') {
 
         if (!buffer || !buffer.length) throw new Error('Gambar tidak berhasil diunduh.');
 
-        const configuredGroqKeys = Array.isArray(global.groqApiKey)
-            ? global.groqApiKey
-            : [global.groqApiKey];
-        const availableGroqKeys = [...new Set(configuredGroqKeys
-            .filter(key => typeof key === 'string' && key.trim() && key.trim() !== '-')
-            .map(key => key.trim()))];
-        const apiKey = availableGroqKeys.length
-            ? availableGroqKeys[Math.floor(Math.random() * availableGroqKeys.length)]
-            : process.env.GROQ_API_KEY?.trim();
-        if (!apiKey) throw new Error('API key Groq belum dikonfigurasi.');
+        const apiKey = pickGroqApiKey();
+        if (!apiKey) throw new Error('API key Groq belum dikonfigurasi di .env (GROQ_API_KEY / GROQ_API_KEYS).');
 
         const imageBuffer = await require('sharp')(buffer)
             .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
@@ -49401,17 +49440,9 @@ case 'chatgpt':
 case 'open-ai': {
     if (!text) return replyFurina(`*• Example:* ${prefix + command} Siapakah orang yang telah menemukan Komputer di jaman Majapahit`);
 
-    const configuredGroqKeys = Array.isArray(global.groqApiKey)
-        ? global.groqApiKey
-        : [global.groqApiKey];
-    const availableGroqKeys = [...new Set(configuredGroqKeys
-        .filter(key => typeof key === 'string' && key.trim() && key.trim() !== '-')
-        .map(key => key.trim()))];
-    const apiKey = availableGroqKeys.length
-        ? availableGroqKeys[Math.floor(Math.random() * availableGroqKeys.length)]
-        : process.env.GROQ_API_KEY?.trim();
+    const apiKey = pickGroqApiKey();
     if (!apiKey) {
-        return replyFurina('❌ API key Groq belum dikonfigurasi. Tambahkan GROQ_API_KEY atau isi global.groqApiKey di settings.js.');
+        return replyFurina('❌ API key Groq belum dikonfigurasi. Tambahkan `GROQ_API_KEY` atau `GROQ_API_KEYS` di `.env`.');
     }
 
     await Furina.sendMessage(m.chat, { react: { text: "⏱️", key: m.key } });
