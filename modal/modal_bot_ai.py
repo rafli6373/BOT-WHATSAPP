@@ -45,6 +45,7 @@ llm_image = (
         "torch==2.5.1",
         "transformers>=4.46.0",
         "accelerate>=1.0.0",
+        "bitsandbytes>=0.44.1",
         "safetensors>=0.4.5",
         "sentencepiece>=0.2.0",
         "fastapi[standard]>=0.115.0",
@@ -65,7 +66,7 @@ def _check_auth(body: dict):
 
 
 @app.cls(
-    gpu="L4",
+    gpu="T4",
     image=sdxl_image,
     volumes={"/models": model_volume},
     scaledown_window=30,
@@ -90,6 +91,7 @@ class SDXLGenerator:
             self.pipe.scheduler.config,
             timestep_spacing="trailing",
         )
+        self.pipe.enable_vae_slicing()
         self.pipe.to("cuda")
         self.active_lora = None
         model_volume.commit()
@@ -145,7 +147,7 @@ class SDXLGenerator:
 
 
 @app.cls(
-    gpu="L4",
+    gpu="T4",
     image=llm_image,
     volumes={"/models": model_volume},
     scaledown_window=45,
@@ -156,12 +158,18 @@ class UncensoredLLM:
     @modal.enter()
     def load_model(self):
         import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
+        bnb_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.float16,
+            bnb_4bit_use_double_quant=True,
+        )
         self.tokenizer = AutoTokenizer.from_pretrained(LLM_MODEL_ID)
         self.model = AutoModelForCausalLM.from_pretrained(
             LLM_MODEL_ID,
-            torch_dtype=torch.bfloat16,
+            quantization_config=bnb_config,
             device_map="auto",
         )
         self.model.eval()
