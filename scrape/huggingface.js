@@ -441,8 +441,39 @@ async function callGradioFluxLora({ baseUrl, loraRepo, prompt, width, height, to
     return await downloadAndConvertImage(outUrl, token);
 }
 
+async function pollColabJob(baseUrl, jobId, kind = 'chat', maxWaitMs = 360000) {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const res = await fetch(`${baseUrl}/job/${encodeURIComponent(jobId)}`, {
+            headers: { 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(30000)
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (kind === 'image' && ct.includes('image/')) {
+            const rawBuf = Buffer.from(await res.arrayBuffer());
+            if (rawBuf.length < 1000) throw new Error('Colab mengembalikan gambar kosong.');
+            let finalBuf = rawBuf;
+            try {
+                const sharp = require('sharp');
+                finalBuf = await sharp(rawBuf).jpeg({ quality: 92 }).toBuffer();
+            } catch {}
+            return { buffer: finalBuf };
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.status === 'error') {
+            throw new Error(data?.error || `Colab job HTTP ${res.status}`);
+        }
+        if (data?.status === 'done') {
+            return data.result;
+        }
+    }
+    throw new Error('Colab job timeout (>6 menit).');
+}
+
 async function callCustomGpuImage({ url, apiKey = '', label = 'Colab', prompt, width, height, lora = null }) {
     if (!url) return null;
+    const baseUrl = url.replace(/\/generate\/?$/i, '');
     const res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -461,9 +492,17 @@ async function callCustomGpuImage({ url, apiKey = '', label = 'Colab', prompt, w
         }),
         signal: AbortSignal.timeout(180000)
     });
+    const ct = res.headers.get('content-type') || '';
     if (!res.ok) {
         const errTxt = await res.text().catch(() => '');
         throw new Error(`${label} HTTP ${res.status}${errTxt ? `: ${errTxt.slice(0, 120)}` : ''}`);
+    }
+    if (ct.includes('application/json')) {
+        const json = await res.json().catch(() => ({}));
+        if (json?.job_id) {
+            return await pollColabJob(baseUrl, json.job_id, 'image', 360000);
+        }
+        throw new Error(json?.error || `${label} tidak mengembalikan gambar.`);
     }
     const rawBuf = Buffer.from(await res.arrayBuffer());
     if (rawBuf.length < 1000) throw new Error(`${label} mengembalikan gambar kosong.`);
@@ -901,9 +940,12 @@ async function hfDeepResearch(topic) {
                 }),
                 signal: AbortSignal.timeout(180000)
             });
-            const data = await res.json().catch(() => ({}));
+            let data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                throw new Error(data?.error?.message || `HTTP ${res.status}`);
+                throw new Error(data?.error?.message || data?.error || `HTTP ${res.status}`);
+            }
+            if (data?.job_id) {
+                data = await pollColabJob(colabBaseUrl, data.job_id, 'chat', 360000);
             }
             const answer = stripThinkBlocks(data?.choices?.[0]?.message?.content || '');
             if (!answer) throw new Error('respons kosong');
