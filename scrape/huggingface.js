@@ -130,10 +130,11 @@ function parseHfImagePrompt(rawInput) {
             working = (loraMatch[2] || '').trim();
             continue;
         }
-        const engineMatch = working.match(/^--?(sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
+        const engineMatch = working.match(/^--?(modal|sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
         if (engineMatch) {
             const flag = engineMatch[1].toLowerCase();
-            if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
+            if (flag === 'modal') engine = 'modal';
+            else if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
             else if (flag === 'anime' || flag === 'animagine') engine = 'anime';
             else engine = 'dev';
             engineExplicit = true;
@@ -174,10 +175,11 @@ function parseHfImagePrompt(rawInput) {
             engine = 'lora';
             working = (postLora[2] || '').trim();
         } else {
-            const postEng = working.match(/^--?(sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
+            const postEng = working.match(/^--?(modal|sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
             if (postEng) {
                 const flag = postEng[1].toLowerCase();
-                if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
+                if (flag === 'modal') engine = 'modal';
+                else if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
                 else if (flag === 'anime' || flag === 'animagine') engine = 'anime';
                 else engine = 'dev';
                 working = (postEng[2] || '').trim();
@@ -381,6 +383,43 @@ async function callGradioFluxLora({ baseUrl, loraRepo, prompt, width, height, to
     return await downloadAndConvertImage(outUrl, token);
 }
 
+async function callModalImage({ prompt, width, height, lora = null }) {
+    const url = (process.env.MODAL_IMG_URL || '').trim();
+    if (!url) return null;
+    const apiKey = (process.env.MODAL_API_KEY || '').trim();
+
+    const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': USER_AGENT,
+            ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
+        },
+        body: JSON.stringify({
+            prompt,
+            width,
+            height,
+            steps: 6,
+            guidance_scale: 2.0,
+            ...(lora ? { lora } : {})
+        }),
+        signal: AbortSignal.timeout(180000)
+    });
+    if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        throw new Error(`Modal HTTP ${res.status}${errTxt ? `: ${errTxt.slice(0, 120)}` : ''}`);
+    }
+    const rawBuf = Buffer.from(await res.arrayBuffer());
+    if (rawBuf.length < 1000) throw new Error('Modal mengembalikan gambar kosong.');
+
+    let finalBuf = rawBuf;
+    try {
+        const sharp = require('sharp');
+        finalBuf = await sharp(rawBuf).jpeg({ quality: 92 }).toBuffer();
+    } catch {}
+    return { buffer: finalBuf };
+}
+
 async function hfGenerateImage(rawPrompt) {
     const parsed = parseHfImagePrompt(rawPrompt);
     if (!parsed.prompt) {
@@ -392,6 +431,32 @@ async function hfGenerateImage(rawPrompt) {
     const tokenList = tokens.length ? tokens : [''];
 
     const errors = [];
+
+    // 0. Priority: Modal.com Serverless GPU (RealVisXL V5.0 Lightning, uncensored, auto-start & scale-to-zero)
+    const modalImgUrl = (process.env.MODAL_IMG_URL || '').trim();
+    if (modalImgUrl && (parsed.engine === 'sdxl' || parsed.engine === 'modal' || parsed.engine === 'lora')) {
+        try {
+            const modalLora = parsed.engine === 'lora' && parsed.lora && parsed.lora.includes('/') ? parsed.lora : null;
+            const res = await callModalImage({
+                prompt: englishPrompt,
+                width: parsed.width,
+                height: parsed.height,
+                lora: modalLora
+            });
+            if (res?.buffer) {
+                return {
+                    ok: true,
+                    buffer: res.buffer,
+                    model: modalLora ? `Modal RealVisXL + LoRA (${modalLora})` : 'Modal RealVisXL V5.0 (Uncensored)',
+                    ratioLabel: parsed.label,
+                    prompt: parsed.prompt,
+                    translatedPrompt: englishPrompt
+                };
+            }
+        } catch (err) {
+            errors.push(`Modal: ${err?.message || err}`);
+        }
+    }
 
     // 1. FLUX + LoRA mode (-lora <preset|repo>)
     if (parsed.engine === 'lora') {
@@ -693,10 +758,12 @@ async function hfDeepResearch(topic) {
 
     let preferredProvider = null;
     let preferredChutesModel = null;
-    const flagMatch = cleanTopic.match(/^-(venice|chutes|openrouter|or|deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
+    const flagMatch = cleanTopic.match(/^-(modal|venice|chutes|openrouter|or|deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
     if (flagMatch) {
         const flag = flagMatch[1].toLowerCase();
-        if (flag === 'venice') {
+        if (flag === 'modal') {
+            preferredProvider = 'modal';
+        } else if (flag === 'venice') {
             preferredProvider = 'venice';
         } else if (flag === 'openrouter' || flag === 'or') {
             preferredProvider = 'openrouter';
@@ -709,13 +776,16 @@ async function hfDeepResearch(topic) {
         cleanTopic = flagMatch[2].trim();
     }
 
+    const modalAiUrl = (process.env.MODAL_AI_URL || '').trim();
+    const modalApiKey = (process.env.MODAL_API_KEY || '').trim();
     const chutesKeys = shuffle(getChutesApiKeys());
     const veniceKeys = shuffle(getVeniceApiKeys());
     const openRouterKeys = shuffle(getOpenRouterApiKeys());
-    if (!chutesKeys.length && !veniceKeys.length && !openRouterKeys.length) {
+    if (!modalAiUrl && !chutesKeys.length && !veniceKeys.length && !openRouterKeys.length) {
         throw new Error(
-            'Belum ada API key Chutes, Venice, atau OpenRouter di `.env`.\n' +
+            'Belum ada provider AI di `.env`.\n' +
             'Isi minimal salah satu di `.env`:\n' +
+            '• `MODAL_AI_URL=https://...modal.run`\n' +
             '• `CHUTES_API_KEY=cpk_...`\n' +
             '• `VENICE_API_KEY=...`\n' +
             '• `OPENROUTER_API_KEY=sk-or-...`'
@@ -750,6 +820,39 @@ async function hfDeepResearch(topic) {
         `Data Referensi Web Real-Time (${sources.length} sumber):\n${contextBlock}`;
 
     const errors = [];
+
+    const tryModal = async () => {
+        if (!modalAiUrl) return null;
+        try {
+            const res = await fetch(modalAiUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'User-Agent': USER_AGENT,
+                    ...(modalApiKey ? { Authorization: `Bearer ${modalApiKey}` } : {})
+                },
+                body: JSON.stringify({
+                    messages: [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: userPrompt }
+                    ],
+                    temperature: 0.6,
+                    max_tokens: 1536
+                }),
+                signal: AbortSignal.timeout(180000)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(data?.error?.message || `HTTP ${res.status}`);
+            }
+            const answer = stripThinkBlocks(data?.choices?.[0]?.message?.content || '');
+            if (!answer) throw new Error('respons kosong');
+            return { ok: true, model: `${data?.model || 'Dolphin3.0-Llama3.1-8B'} (Modal)`, answer, sources };
+        } catch (err) {
+            errors.push(`Modal: ${err?.message || err}`);
+            return null;
+        }
+    };
 
     const tryChutes = async () => {
         for (const cKey of chutesKeys) {
@@ -809,9 +912,11 @@ async function hfDeepResearch(topic) {
         return null;
     };
 
-    let order = [tryChutes, tryVenice, tryOpenRouter];
-    if (preferredProvider === 'venice') order = [tryVenice, tryChutes, tryOpenRouter];
-    else if (preferredProvider === 'openrouter') order = [tryOpenRouter, tryChutes, tryVenice];
+    let order = [tryModal, tryChutes, tryVenice, tryOpenRouter];
+    if (preferredProvider === 'modal') order = [tryModal, tryChutes, tryVenice, tryOpenRouter];
+    else if (preferredProvider === 'chutes') order = [tryChutes, tryModal, tryVenice, tryOpenRouter];
+    else if (preferredProvider === 'venice') order = [tryVenice, tryModal, tryChutes, tryOpenRouter];
+    else if (preferredProvider === 'openrouter') order = [tryOpenRouter, tryModal, tryChutes, tryVenice];
 
     for (const runner of order) {
         const result = await runner();
