@@ -284,18 +284,118 @@ function stripThinkBlocks(text) {
         .trim();
 }
 
+function getFallbackBansosKey() {
+    const raw = process.env['BANSOS_API-KEY'] || process.env.BANSOS_API_KEY || process.env.BANSOS_APIKEY || '';
+    return String(raw).replace(/^["'`\s]+|["'`\s]+$/g, '').trim();
+}
+
+function getFallbackGroqKeys() {
+    const candidates = [
+        process.env.groqApiKey,
+        process.env.GROQ_API_KEYS,
+        process.env.GROQ_API_KEY,
+        process.env['GROQ_API-KEY']
+    ];
+    const keys = candidates.flatMap(parseTokensValue).filter(k => k.length >= 20);
+    if (keys.length) return [...new Set(keys)];
+    try {
+        const fs = require('fs');
+        const path = require('path');
+        const envPath = path.join(process.cwd(), '.env');
+        if (fs.existsSync(envPath)) {
+            const rawEnv = fs.readFileSync(envPath, 'utf8');
+            const m = rawEnv.match(/^\s*(?:groqApiKey|GROQ_API_KEYS?)\s*=\s*\[([\s\S]*?)\]/im);
+            if (m?.[1]) {
+                return [...new Set(m[1].match(/gsk_[A-Za-z0-9_-]{20,}/g) || [])];
+            }
+        }
+    } catch {}
+    return [];
+}
+
+function getFallbackGeminiKeys() {
+    const raw = process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY || '';
+    return [...new Set(parseTokensValue(raw))];
+}
+
+async function synthesizeViaOpenAICompat({ url, apiKey, models, systemPrompt, userPrompt }) {
+    let lastErr = null;
+    for (const model of models) {
+        try {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${apiKey}`,
+                    'Content-Type': 'application/json',
+                    'User-Agent': USER_AGENT
+                },
+                body: JSON.stringify({
+                    model,
+                    messages: [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: userPrompt }
+                    ],
+                    temperature: 0.5,
+                    max_tokens: 2048
+                }),
+                signal: AbortSignal.timeout(45000)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                const errMsg = data?.error?.message || data?.message || `HTTP ${res.status}`;
+                lastErr = new Error(`${model}: ${errMsg}`);
+                if ([401, 402, 429].includes(res.status)) break;
+                continue;
+            }
+            const answer = stripThinkBlocks(data?.choices?.[0]?.message?.content || '');
+            if (answer) return { answer, model: data?.model || model };
+            lastErr = new Error(`${model}: respons kosong`);
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    throw lastErr || new Error('Endpoint gagal merespons.');
+}
+
+async function synthesizeViaGemini({ keys, systemPrompt, userPrompt }) {
+    const gemModels = ['gemini-2.5-flash', 'gemini-flash-lite-latest'];
+    let lastErr = null;
+    for (const key of shuffle(keys)) {
+        for (const model of gemModels) {
+            try {
+                const res = await fetch(
+                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            system_instruction: { parts: [{ text: systemPrompt }] },
+                            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+                            generationConfig: { temperature: 0.5, maxOutputTokens: 2048 }
+                        }),
+                        signal: AbortSignal.timeout(35000)
+                    }
+                );
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    lastErr = new Error(`${model}: ${data?.error?.message || `HTTP ${res.status}`}`);
+                    if ([401, 403, 429].includes(res.status)) break;
+                    continue;
+                }
+                const parts = data?.candidates?.[0]?.content?.parts || [];
+                const answer = stripThinkBlocks(parts.map(p => p.text || '').join('\n'));
+                if (answer) return { answer, model };
+            } catch (err) {
+                lastErr = err;
+            }
+        }
+    }
+    throw lastErr || new Error('Gemini fallback gagal.');
+}
+
 async function hfDeepResearch(topic) {
     const cleanTopic = String(topic || '').trim();
     if (!cleanTopic) throw new Error('Topik riset tidak boleh kosong.');
-
-    const tokens = shuffle(getHfTokens());
-    if (!tokens.length) {
-        throw new Error(
-            'HF_TOKEN belum diset di `.env`.\n' +
-            'Buat token gratis (Read) di https://huggingface.co/settings/tokens lalu tambahkan di `.env`:\n' +
-            '`HF_TOKEN=hf_xxxxxxxxx`'
-        );
-    }
 
     const sources = await gatherDeepResearchSources(cleanTopic);
     const contextBlock = sources.length
@@ -306,7 +406,7 @@ async function hfDeepResearch(topic) {
     const models = [...new Set([customModel, ...HF_DEFAULT_CHAT_MODELS].filter(Boolean))];
 
     const systemPrompt =
-        'Kamu adalah asisten Deep Research profesional berbasis model open-source HuggingFace. ' +
+        'Kamu adalah asisten Deep Research profesional. ' +
         'Berikan analisis yang mendalam, objektif, jujur, lugas, dan langsung pada inti tanpa bertele-tele. ' +
         'Susun jawaban dalam bahasa Indonesia yang rapi dengan format WhatsApp (*tebal*, poin-poin):\n' +
         '1. *Ringkasan Utama*\n' +
@@ -318,58 +418,75 @@ async function hfDeepResearch(topic) {
         `Topik Deep Research:\n${cleanTopic}\n\n` +
         `Data Referensi Web Real-Time (${sources.length} sumber):\n${contextBlock}`;
 
-    let lastErr = null;
+    const errors = [];
+
+    // 1. Prioritas utama: HuggingFace Inference Router (jika HF_TOKEN tersedia & masih punya kredit)
+    const tokens = shuffle(getHfTokens());
     for (const token of tokens) {
-        for (const model of models) {
-            try {
-                const res = await fetch(HF_ROUTER_URL, {
-                    method: 'POST',
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                        'Content-Type': 'application/json',
-                        'User-Agent': USER_AGENT
-                    },
-                    body: JSON.stringify({
-                        model,
-                        messages: [
-                            { role: 'system', content: systemPrompt },
-                            { role: 'user', content: userPrompt }
-                        ],
-                        temperature: 0.5,
-                        max_tokens: 2048
-                    }),
-                    signal: AbortSignal.timeout(60000)
-                });
-
-                const data = await res.json().catch(() => ({}));
-                if (!res.ok) {
-                    const errMsg = data?.error?.message || data?.message || `HTTP ${res.status}`;
-                    lastErr = new Error(`${model}: ${errMsg}`);
-                    // Jika 401/402/429 (masalah token), langsung pindah ke token berikutnya
-                    if ([401, 402, 429].includes(res.status)) break;
-                    continue;
-                }
-
-                const rawAns = data?.choices?.[0]?.message?.content || '';
-                const answer = stripThinkBlocks(rawAns);
-                if (!answer) {
-                    lastErr = new Error(`${model}: respons kosong`);
-                    continue;
-                }
-
-                return {
-                    ok: true,
-                    model: data?.model || model,
-                    answer,
-                    sources
-                };
-            } catch (err) {
-                lastErr = err;
-            }
+        try {
+            const res = await synthesizeViaOpenAICompat({
+                url: HF_ROUTER_URL,
+                apiKey: token,
+                models,
+                systemPrompt,
+                userPrompt
+            });
+            return { ok: true, model: `${res.model} (HF)`, answer: res.answer, sources };
+        } catch (err) {
+            errors.push(`HF: ${err?.message || err}`);
         }
     }
 
-    throw lastErr || new Error('Semua model HuggingFace gagal merespons.');
+    // 2. Fallback 1: Bansos AI (DeepSeek / GPT / Gemini — kuota besar)
+    const bansosKey = getFallbackBansosKey();
+    if (bansosKey) {
+        try {
+            const res = await synthesizeViaOpenAICompat({
+                url: 'https://bansos.gratis/v1/chat/completions',
+                apiKey: bansosKey,
+                models: ['deepseek-v4.1-flash-1017', 'gpt-6.2-astra', 'gemini-4-carbon', 'glm-5.4'],
+                systemPrompt,
+                userPrompt
+            });
+            return { ok: true, model: `${res.model} (Fallback)`, answer: res.answer, sources };
+        } catch (err) {
+            errors.push(`Bansos: ${err?.message || err}`);
+        }
+    }
+
+    // 3. Fallback 2: Groq pool (6 keys gratis)
+    const groqKeys = shuffle(getFallbackGroqKeys());
+    for (const gKey of groqKeys) {
+        try {
+            const res = await synthesizeViaOpenAICompat({
+                url: 'https://api.groq.com/openai/v1/chat/completions',
+                apiKey: gKey,
+                models: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'qwen/qwen3-32b'],
+                systemPrompt,
+                userPrompt
+            });
+            return { ok: true, model: `${res.model} (Groq Fallback)`, answer: res.answer, sources };
+        } catch (err) {
+            errors.push(`Groq: ${err?.message || err}`);
+        }
+    }
+
+    // 4. Fallback 3: Gemini API resmi (GEMINI_API_KEYS)
+    const gemKeys = getFallbackGeminiKeys();
+    if (gemKeys.length) {
+        try {
+            const res = await synthesizeViaGemini({ keys: gemKeys, systemPrompt, userPrompt });
+            return { ok: true, model: `${res.model} (Gemini Fallback)`, answer: res.answer, sources };
+        } catch (err) {
+            errors.push(`Gemini: ${err?.message || err}`);
+        }
+    }
+
+    throw new Error(
+        errors.length
+            ? `Semua provider Deep Research gagal (${errors.slice(0, 3).join(' | ')})`
+            : 'Belum ada API key aktif (HF_TOKEN / BANSOS_API-KEY / groqApiKey / GEMINI_API_KEYS).'
+    );
 }
 
 module.exports = {
