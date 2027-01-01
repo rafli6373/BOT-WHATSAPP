@@ -42,35 +42,108 @@ function shuffle(arr) {
 }
 
 async function uploadImageToPublicUrl(buffer) {
-    const axios = require('axios');
-    const FormData = require('form-data');
+    const uploaders = [
+        {
+            name: 'tmpfiles.org',
+            run: async () => {
+                const form = new FormData();
+                form.append('file', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
+                const res = await fetch('https://tmpfiles.org/api/v1/upload', {
+                    method: 'POST',
+                    headers: { 'User-Agent': CONFIG.userAgent },
+                    body: form,
+                    signal: AbortSignal.timeout(20000)
+                });
+                const json = await res.json();
+                const rawUrl = json?.data?.url;
+                if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl)) {
+                    return rawUrl.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
+                }
+                throw new Error(`HTTP ${res.status}`);
+            }
+        },
+        {
+            name: 'litterbox',
+            run: async () => {
+                const form = new FormData();
+                form.append('reqtype', 'fileupload');
+                form.append('time', '1h');
+                form.append('fileToUpload', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
+                const res = await fetch('https://litterbox.catbox.moe/resources/internals/api.php', {
+                    method: 'POST',
+                    headers: { 'User-Agent': CONFIG.userAgent },
+                    body: form,
+                    signal: AbortSignal.timeout(20000)
+                });
+                const text = (await res.text()).trim();
+                if (res.ok && /^https?:\/\//i.test(text)) return text;
+                throw new Error(`HTTP ${res.status}`);
+            }
+        },
+        {
+            name: 'qu.ax',
+            run: async () => {
+                const form = new FormData();
+                form.append('files[]', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
+                const res = await fetch('https://qu.ax/upload.php', {
+                    method: 'POST',
+                    headers: { 'User-Agent': CONFIG.userAgent },
+                    body: form,
+                    signal: AbortSignal.timeout(20000)
+                });
+                const json = await res.json();
+                const url = json?.files?.[0]?.url;
+                if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) return url.trim();
+                throw new Error(`HTTP ${res.status}`);
+            }
+        },
+        {
+            name: 'uguu.se',
+            run: async () => {
+                const form = new FormData();
+                form.append('files[]', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
+                const res = await fetch('https://uguu.se/upload.php', {
+                    method: 'POST',
+                    headers: { 'User-Agent': CONFIG.userAgent },
+                    body: form,
+                    signal: AbortSignal.timeout(20000)
+                });
+                const json = await res.json();
+                const url = json?.files?.[0]?.url;
+                if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) return url.trim();
+                throw new Error(`HTTP ${res.status}`);
+            }
+        },
+        {
+            name: 'catbox.moe',
+            run: async () => {
+                const form = new FormData();
+                form.append('reqtype', 'fileupload');
+                form.append('fileToUpload', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
+                const res = await fetch('https://catbox.moe/user/api.php', {
+                    method: 'POST',
+                    headers: { 'User-Agent': CONFIG.userAgent },
+                    body: form,
+                    signal: AbortSignal.timeout(20000)
+                });
+                const text = (await res.text()).trim();
+                if (/^https?:\/\//i.test(text)) return text;
+                throw new Error(`HTTP ${res.status}`);
+            }
+        }
+    ];
 
-    // 1. Catbox.moe
-    try {
-        const form = new FormData();
-        form.append('reqtype', 'fileupload');
-        form.append('fileToUpload', buffer, { filename: 'image.jpg', contentType: 'image/jpeg' });
-        const res = await axios.post('https://catbox.moe/user/api.php', form, {
-            headers: form.getHeaders(),
-            timeout: 25000
-        });
-        const url = String(res.data || '').trim();
-        if (/^https?:\/\//i.test(url)) return url;
-    } catch {}
+    const errs = [];
+    for (const up of uploaders) {
+        try {
+            const url = await up.run();
+            if (url) return url;
+        } catch (err) {
+            errs.push(`${up.name}: ${err?.message || err}`);
+        }
+    }
 
-    // 2. Fallback: Uguu.se
-    try {
-        const form = new FormData();
-        form.append('files[]', buffer, { filename: 'image.jpg', contentType: 'image/jpeg' });
-        const res = await axios.post('https://uguu.se/upload', form, {
-            headers: form.getHeaders(),
-            timeout: 25000
-        });
-        const url = res.data?.files?.[0]?.url;
-        if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) return url.trim();
-    } catch {}
-
-    throw new Error('Gagal mengunggah gambar sementara ke server upload.');
+    throw new Error(`Gagal mengunggah gambar sementara (${errs.join('; ')}).`);
 }
 
 async function fetchProxyList() {
