@@ -401,7 +401,8 @@ async function callModalImage({ prompt, width, height, lora = null }) {
             height,
             steps: 6,
             guidance_scale: 2.0,
-            ...(lora ? { lora } : {})
+            ...(lora ? { lora } : {}),
+            ...(apiKey ? { api_key: apiKey } : {})
         }),
         signal: AbortSignal.timeout(180000)
     });
@@ -454,6 +455,7 @@ async function hfGenerateImage(rawPrompt) {
                 };
             }
         } catch (err) {
+            console.error('[HFIMG MODAL]', err?.message || err);
             errors.push(`Modal: ${err?.message || err}`);
         }
     }
@@ -837,7 +839,8 @@ async function hfDeepResearch(topic) {
                         { role: 'user', content: userPrompt }
                     ],
                     temperature: 0.6,
-                    max_tokens: 1536
+                    max_tokens: 1536,
+                    ...(modalApiKey ? { api_key: modalApiKey } : {})
                 }),
                 signal: AbortSignal.timeout(180000)
             });
@@ -849,6 +852,7 @@ async function hfDeepResearch(topic) {
             if (!answer) throw new Error('respons kosong');
             return { ok: true, model: `${data?.model || 'Dolphin3.0-Llama3.1-8B'} (Modal)`, answer, sources };
         } catch (err) {
+            console.error('[HFAI MODAL]', err?.message || err);
             errors.push(`Modal: ${err?.message || err}`);
             return null;
         }

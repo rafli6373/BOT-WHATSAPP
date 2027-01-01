@@ -56,12 +56,11 @@ SDXL_MODEL_ID = os.environ.get("SDXL_MODEL_ID", "SG161222/RealVisXL_V5.0_Lightni
 LLM_MODEL_ID = os.environ.get("LLM_MODEL_ID", "cognitivecomputations/Dolphin3.0-Llama3.1-8B")
 
 
-def _check_auth(request, body: dict):
+def _check_auth(body: dict):
     expected = (os.environ.get("MODAL_API_KEY") or "").strip()
     if not expected:
         return True
-    auth = (request.headers.get("authorization") or "").replace("Bearer ", "").strip()
-    provided = auth or str(body.get("api_key") or "").strip()
+    provided = str(body.get("api_key") or "").strip()
     return provided == expected
 
 
@@ -96,11 +95,11 @@ class SDXLGenerator:
         model_volume.commit()
 
     @modal.fastapi_endpoint(method="POST")
-    def generate(self, request, body: dict):
+    def generate(self, body: dict):
         from fastapi import Response
         import torch
 
-        if not _check_auth(request, body):
+        if not _check_auth(body):
             return Response(content='{"error":"Unauthorized"}', status_code=401, media_type="application/json")
 
         prompt = str(body.get("prompt") or "").strip()
@@ -169,11 +168,11 @@ class UncensoredLLM:
         model_volume.commit()
 
     @modal.fastapi_endpoint(method="POST")
-    def chat(self, request, body: dict):
+    def chat(self, body: dict):
         from fastapi.responses import JSONResponse
         import torch
 
-        if not _check_auth(request, body):
+        if not _check_auth(body):
             return JSONResponse({"error": {"message": "Unauthorized"}}, status_code=401)
 
         messages = body.get("messages") or []
