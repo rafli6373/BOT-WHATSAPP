@@ -2779,6 +2779,55 @@ async function FurinaAutoVisionAI(sourceMsg, question = '') {
     }
 }
 
+async function FurinaAutoImageToImage(sourceMsg, editPrompt, targetMessage = null) {
+    const safePrompt = String(editPrompt || '').trim();
+    if (!safePrompt) return { ok: false, message: 'Prompt edit gambar kosong.' };
+
+    const statusMessage = targetMessage || m;
+    const targetChat = statusMessage?.chat;
+    const setStatusReaction = async (text) => {
+        if (!targetChat || !statusMessage?.key) return;
+        await Furina.sendMessage(targetChat, {
+            react: { text, key: statusMessage.key }
+        }).catch(() => {});
+    };
+
+    await setStatusReaction('⏳');
+    try {
+        const target = sourceMsg && sourceMsg.quoted ? sourceMsg.quoted : sourceMsg;
+        const rawBuffer = target && typeof target.download === 'function'
+            ? await target.download()
+            : await Furina.downloadMediaMessage(target || sourceMsg, 'buffer');
+
+        if (!rawBuffer || !rawBuffer.length) {
+            throw new Error('Gambar tidak berhasil diunduh.');
+        }
+
+        const preparedBuffer = await require('sharp')(rawBuffer)
+            .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 88 })
+            .toBuffer();
+
+        const { editImageWithMagicEraser } = require('./scrape/autoImg2Img');
+        const result = await editImageWithMagicEraser(preparedBuffer, safePrompt);
+
+        await Furina.sendMessage(targetChat, {
+            image: result.buffer,
+            caption: `🎨 *Auto AI Image-to-Image*\n\n🖌️ *Prompt:* ${safePrompt}`
+        }, { quoted: targetMessage || m });
+
+        await setStatusReaction('✅');
+        return { ok: true };
+    } catch (error) {
+        console.error('[AutoAIGC img2img] Gagal:', error?.message || error);
+        await setStatusReaction('❌');
+        return {
+            ok: false,
+            message: error?.message || 'Gagal mengedit gambar.'
+        };
+    }
+}
+
 async function FurinaAutoTextToImage(prompt, targetMessage = null, options = {}) {
     const BingImageCreator = require('./scrape/bing-image-creator');
     const parsed = options && typeof options.ar === 'number'
@@ -4036,8 +4085,43 @@ if (m.isGroup && isAutoAiGc && !isAutosimi && !m.key.fromMe && !isCmd) {
     if (isAutoImageMessage) {
         const sourceImage = /image\//i.test(String(quotedAutoMime)) ? m.quoted : m;
         const imageQuestion = FurinaChaty || m.message?.imageMessage?.caption || m.quoted?.caption || '';
+        const { parseAutoImg2ImgPrompt } = require('./scrape/autoImg2Img');
+        const img2imgReq = parseAutoImg2ImgPrompt(imageQuestion);
+
+        if (img2imgReq.matched) {
+            if (!img2imgReq.prompt) {
+                await replyFurina(
+                    `🎨 *AUTO AI IMAGE-TO-IMAGE*\n\n` +
+                    `Tulis instruksi edit setelah kata kunci sambil mengirim atau me-reply gambar.\n\n` +
+                    `📌 *Contoh:*\n` +
+                    `• *edit gambar jadi gaya anime*\n` +
+                    `• *ubah background jadi pantai saat sunset*\n` +
+                    `• *ganti baju jadi jas hitam formal*\n` +
+                    `• *img2img cyberpunk neon style*`
+                );
+                return;
+            }
+            const edited = await FurinaAutoImageToImage(sourceImage, img2imgReq.prompt, m);
+            if (!edited?.ok) {
+                await replyFurina(`❌ *Gagal mengedit gambar:*\n${edited?.message || 'Coba lagi beberapa saat.'}`);
+            }
+            return;
+        }
+
         const handled = await FurinaAutoVisionAI(sourceImage, imageQuestion);
         if (!handled) await replyFurina('❌ Gagal membaca gambar. Periksa log Groq/model vision, lalu coba lagi.');
+        return;
+    }
+
+    if (/^(?:edit(?:kan)?\s+(?:gambar|foto)|img2img|image2image|image[-\s]?to[-\s]?image)\b/i.test(FurinaChaty)) {
+        await replyFurina(
+            `📷 *Kirim atau reply gambar terlebih dahulu* untuk menggunakan Image-to-Image!\n\n` +
+            `📌 *Contoh (kirim/reply foto):*\n` +
+            `• *edit gambar jadi gaya anime*\n` +
+            `• *ubah background jadi pantai*\n` +
+            `• *ganti baju jadi jas hitam*\n` +
+            `• *img2img cyberpunk style*`
+        );
         return;
     }
 
