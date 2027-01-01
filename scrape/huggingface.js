@@ -1,9 +1,9 @@
 const { editImageWithMagicEraser } = require('./autoImg2Img');
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const HF_ROUTER_URL = 'https://router.huggingface.co/v1/chat/completions';
 const CHUTES_API_URL = 'https://llm.chutes.ai/v1/chat/completions';
 const VENICE_API_URL = 'https://api.venice.ai/api/v1/chat/completions';
+const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
 const CHUTES_DEFAULT_MODELS = [
     'dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE',
@@ -20,20 +20,20 @@ const VENICE_DEFAULT_MODELS = [
     'qwen-4-35b-a3b'
 ];
 
+const OPENROUTER_DEFAULT_MODELS = [
+    'z-ai/glm-5.3:free',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'prime-intellect/intellect-4:free',
+    'google/gemma-4-31b-it:free',
+    'openrouter/free'
+];
+
 const CHUTES_MODEL_ALIASES = {
     deepseek: 'dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE',
     ds: 'dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE',
     glm: 'dealignai/GLM-5.3-Flash-UNCENSORED-TEE',
     qwen: 'orcarouter/Qwen3.8-27B-Uncensored-TEE'
 };
-
-const HF_DEFAULT_CHAT_MODELS = [
-    'deepseek-ai/DeepSeek-V4.1-Flash',
-    'Qwen/Qwen4-35B-A3B',
-    'Qwen/Qwen3.8-27B',
-    'deepseek-ai/DeepSeek-V3.2',
-    'meta-llama/Llama-3.1-8B-Instruct'
-];
 
 const HF_IMAGE_SIZES = {
     '1:1': { width: 1024, height: 1024, label: '1:1 (1024x1024)' },
@@ -336,41 +336,20 @@ function getVeniceApiKeys() {
     return [...new Set(candidates.flatMap(parseTokensValue))];
 }
 
-function getFallbackBansosKey() {
-    const raw = process.env['BANSOS_API-KEY'] || process.env.BANSOS_API_KEY || process.env.BANSOS_APIKEY || '';
-    return String(raw).replace(/^["'`\s]+|["'`\s]+$/g, '').trim();
-}
-
-function getFallbackGroqKeys() {
+function getOpenRouterApiKeys() {
     const candidates = [
-        process.env.groqApiKey,
-        process.env.GROQ_API_KEYS,
-        process.env.GROQ_API_KEY,
-        process.env['GROQ_API-KEY']
+        process.env.OPENROUTER_API_KEYS,
+        process.env.OPENROUTER_API_KEY,
+        process.env['OPENROUTER_API-KEY'],
+        process.env.OPENROUTER_KEY
     ];
-    const keys = candidates.flatMap(parseTokensValue).filter(k => k.length >= 20);
-    if (keys.length) return [...new Set(keys)];
-    try {
-        const fs = require('fs');
-        const path = require('path');
-        const envPath = path.join(process.cwd(), '.env');
-        if (fs.existsSync(envPath)) {
-            const rawEnv = fs.readFileSync(envPath, 'utf8');
-            const m = rawEnv.match(/^\s*(?:groqApiKey|GROQ_API_KEYS?)\s*=\s*\[([\s\S]*?)\]/im);
-            if (m?.[1]) {
-                return [...new Set(m[1].match(/gsk_[A-Za-z0-9_-]{20,}/g) || [])];
-            }
-        }
-    } catch {}
-    return [];
+    for (const [k, v] of Object.entries(process.env)) {
+        if (/^OPENROUTER_(?:API_)?KEY_\d+$/i.test(k) && v) candidates.push(v);
+    }
+    return [...new Set(candidates.flatMap(parseTokensValue))];
 }
 
-function getFallbackGeminiKeys() {
-    const raw = process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY || '';
-    return [...new Set(parseTokensValue(raw))];
-}
-
-async function synthesizeViaOpenAICompat({ url, apiKey, models, systemPrompt, userPrompt }) {
+async function synthesizeViaOpenAICompat({ url, apiKey, models, systemPrompt, userPrompt, extraHeaders = {} }) {
     let lastErr = null;
     for (const model of models) {
         try {
@@ -379,7 +358,8 @@ async function synthesizeViaOpenAICompat({ url, apiKey, models, systemPrompt, us
                 headers: {
                     Authorization: `Bearer ${apiKey}`,
                     'Content-Type': 'application/json',
-                    'User-Agent': USER_AGENT
+                    'User-Agent': USER_AGENT,
+                    ...extraHeaders
                 },
                 body: JSON.stringify({
                     model,
@@ -409,53 +389,19 @@ async function synthesizeViaOpenAICompat({ url, apiKey, models, systemPrompt, us
     throw lastErr || new Error('Endpoint gagal merespons.');
 }
 
-async function synthesizeViaGemini({ keys, systemPrompt, userPrompt }) {
-    const gemModels = ['gemini-2.5-flash', 'gemini-flash-lite-latest'];
-    let lastErr = null;
-    for (const key of shuffle(keys)) {
-        for (const model of gemModels) {
-            try {
-                const res = await fetch(
-                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            system_instruction: { parts: [{ text: systemPrompt }] },
-                            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-                            generationConfig: { temperature: 0.5, maxOutputTokens: 2048 }
-                        }),
-                        signal: AbortSignal.timeout(35000)
-                    }
-                );
-                const data = await res.json().catch(() => ({}));
-                if (!res.ok) {
-                    lastErr = new Error(`${model}: ${data?.error?.message || `HTTP ${res.status}`}`);
-                    if ([401, 403, 429].includes(res.status)) break;
-                    continue;
-                }
-                const parts = data?.candidates?.[0]?.content?.parts || [];
-                const answer = stripThinkBlocks(parts.map(p => p.text || '').join('\n'));
-                if (answer) return { answer, model };
-            } catch (err) {
-                lastErr = err;
-            }
-        }
-    }
-    throw lastErr || new Error('Gemini fallback gagal.');
-}
-
 async function hfDeepResearch(topic) {
     let cleanTopic = String(topic || '').trim();
     if (!cleanTopic) throw new Error('Topik riset tidak boleh kosong.');
 
     let preferredProvider = null;
     let preferredChutesModel = null;
-    const flagMatch = cleanTopic.match(/^-(venice|chutes|deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
+    const flagMatch = cleanTopic.match(/^-(venice|chutes|openrouter|or|deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
     if (flagMatch) {
         const flag = flagMatch[1].toLowerCase();
         if (flag === 'venice') {
             preferredProvider = 'venice';
+        } else if (flag === 'openrouter' || flag === 'or') {
+            preferredProvider = 'openrouter';
         } else if (flag === 'chutes') {
             preferredProvider = 'chutes';
         } else {
@@ -463,6 +409,19 @@ async function hfDeepResearch(topic) {
             preferredChutesModel = CHUTES_MODEL_ALIASES[flag] || null;
         }
         cleanTopic = flagMatch[2].trim();
+    }
+
+    const chutesKeys = shuffle(getChutesApiKeys());
+    const veniceKeys = shuffle(getVeniceApiKeys());
+    const openRouterKeys = shuffle(getOpenRouterApiKeys());
+    if (!chutesKeys.length && !veniceKeys.length && !openRouterKeys.length) {
+        throw new Error(
+            'Belum ada API key Chutes, Venice, atau OpenRouter di `.env`.\n' +
+            'Isi minimal salah satu di `.env`:\n' +
+            '• `CHUTES_API_KEY=cpk_...`\n' +
+            '• `VENICE_API_KEY=...`\n' +
+            '• `OPENROUTER_API_KEY=sk-or-...`'
+        );
     }
 
     const sources = await gatherDeepResearchSources(cleanTopic);
@@ -476,8 +435,8 @@ async function hfDeepResearch(topic) {
     const customVeniceModel = (process.env.VENICE_MODEL || '').trim();
     const veniceModels = [...new Set([customVeniceModel, ...VENICE_DEFAULT_MODELS].filter(Boolean))];
 
-    const customModel = (process.env.HF_CHAT_MODEL || '').trim();
-    const models = [...new Set([customModel, ...HF_DEFAULT_CHAT_MODELS].filter(Boolean))];
+    const customOrModel = (process.env.OPENROUTER_MODEL || '').trim();
+    const openRouterModels = [...new Set([customOrModel, ...OPENROUTER_DEFAULT_MODELS].filter(Boolean))];
 
     const systemPrompt =
         'Kamu adalah asisten Deep Research profesional. ' +
@@ -495,7 +454,6 @@ async function hfDeepResearch(topic) {
     const errors = [];
 
     const tryChutes = async () => {
-        const chutesKeys = shuffle(getChutesApiKeys());
         for (const cKey of chutesKeys) {
             try {
                 const res = await synthesizeViaOpenAICompat({
@@ -514,7 +472,6 @@ async function hfDeepResearch(topic) {
     };
 
     const tryVenice = async () => {
-        const veniceKeys = shuffle(getVeniceApiKeys());
         for (const vKey of veniceKeys) {
             try {
                 const res = await synthesizeViaOpenAICompat({
@@ -532,80 +489,38 @@ async function hfDeepResearch(topic) {
         return null;
     };
 
-    // 1. Prioritas utama: Chutes.ai & Venice.ai (sesuai flag atau default Chutes -> Venice)
-    const primaryOrder = preferredProvider === 'venice' ? [tryVenice, tryChutes] : [tryChutes, tryVenice];
-    for (const runner of primaryOrder) {
+    const tryOpenRouter = async () => {
+        for (const orKey of openRouterKeys) {
+            try {
+                const res = await synthesizeViaOpenAICompat({
+                    url: OPENROUTER_API_URL,
+                    apiKey: orKey,
+                    models: openRouterModels,
+                    systemPrompt,
+                    userPrompt,
+                    extraHeaders: {
+                        'HTTP-Referer': 'https://github.com/rafli6373/BOT-WHATSAPP',
+                        'X-Title': 'Paymira-MD'
+                    }
+                });
+                return { ok: true, model: `${res.model} (OpenRouter)`, answer: res.answer, sources };
+            } catch (err) {
+                errors.push(`OpenRouter: ${err?.message || err}`);
+            }
+        }
+        return null;
+    };
+
+    let order = [tryChutes, tryVenice, tryOpenRouter];
+    if (preferredProvider === 'venice') order = [tryVenice, tryChutes, tryOpenRouter];
+    else if (preferredProvider === 'openrouter') order = [tryOpenRouter, tryChutes, tryVenice];
+
+    for (const runner of order) {
         const result = await runner();
         if (result) return result;
     }
 
-    // 2. Fallback: HuggingFace Inference Router (jika HF_TOKEN tersedia & masih punya kredit)
-    const tokens = shuffle(getHfTokens());
-    for (const token of tokens) {
-        try {
-            const res = await synthesizeViaOpenAICompat({
-                url: HF_ROUTER_URL,
-                apiKey: token,
-                models,
-                systemPrompt,
-                userPrompt
-            });
-            return { ok: true, model: `${res.model} (HF)`, answer: res.answer, sources };
-        } catch (err) {
-            errors.push(`HF: ${err?.message || err}`);
-        }
-    }
-
-    // 2. Fallback 1: Bansos AI (DeepSeek / GPT / Gemini — kuota besar)
-    const bansosKey = getFallbackBansosKey();
-    if (bansosKey) {
-        try {
-            const res = await synthesizeViaOpenAICompat({
-                url: 'https://bansos.gratis/v1/chat/completions',
-                apiKey: bansosKey,
-                models: ['deepseek-v4.1-flash-1017', 'gpt-6.2-astra', 'gemini-4-carbon', 'glm-5.4'],
-                systemPrompt,
-                userPrompt
-            });
-            return { ok: true, model: `${res.model} (Fallback)`, answer: res.answer, sources };
-        } catch (err) {
-            errors.push(`Bansos: ${err?.message || err}`);
-        }
-    }
-
-    // 3. Fallback 2: Groq pool (6 keys gratis)
-    const groqKeys = shuffle(getFallbackGroqKeys());
-    for (const gKey of groqKeys) {
-        try {
-            const res = await synthesizeViaOpenAICompat({
-                url: 'https://api.groq.com/openai/v1/chat/completions',
-                apiKey: gKey,
-                models: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'qwen/qwen3-32b'],
-                systemPrompt,
-                userPrompt
-            });
-            return { ok: true, model: `${res.model} (Groq Fallback)`, answer: res.answer, sources };
-        } catch (err) {
-            errors.push(`Groq: ${err?.message || err}`);
-        }
-    }
-
-    // 4. Fallback 3: Gemini API resmi (GEMINI_API_KEYS)
-    const gemKeys = getFallbackGeminiKeys();
-    if (gemKeys.length) {
-        try {
-            const res = await synthesizeViaGemini({ keys: gemKeys, systemPrompt, userPrompt });
-            return { ok: true, model: `${res.model} (Gemini Fallback)`, answer: res.answer, sources };
-        } catch (err) {
-            errors.push(`Gemini: ${err?.message || err}`);
-        }
-    }
-
-    throw new Error(
-        errors.length
-            ? `Semua provider Deep Research gagal (${errors.slice(0, 3).join(' | ')})`
-            : 'Belum ada API key aktif (HF_TOKEN / BANSOS_API-KEY / groqApiKey / GEMINI_API_KEYS).'
-    );
+    throw new Error(`Semua provider Deep Research gagal (${errors.slice(0, 3).join(' | ')})`);
 }
 
 module.exports = {
