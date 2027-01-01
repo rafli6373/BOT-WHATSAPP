@@ -1,4 +1,62 @@
+const fs = require('fs');
+const path = require('path');
 const { editImageWithMagicEraser } = require('./autoImg2Img');
+
+const COLAB_CONFIG_PATH = path.join(__dirname, '..', 'database', 'colab_config.json');
+
+function getColabBaseUrl() {
+    try {
+        if (fs.existsSync(COLAB_CONFIG_PATH)) {
+            const parsed = JSON.parse(fs.readFileSync(COLAB_CONFIG_PATH, 'utf8'));
+            const saved = String(parsed?.url || '').trim().replace(/\/+$/, '');
+            if (saved) return saved;
+        }
+    } catch {}
+    return String(process.env.COLAB_URL || '').trim().replace(/\/+$/, '');
+}
+
+function setColabBaseUrl(url) {
+    const clean = String(url || '').trim().replace(/\/+$/, '');
+    fs.mkdirSync(path.dirname(COLAB_CONFIG_PATH), { recursive: true });
+    fs.writeFileSync(COLAB_CONFIG_PATH, JSON.stringify({ url: clean, updatedAt: new Date().toISOString() }, null, 2));
+    return clean;
+}
+
+async function checkColabHealth(overrideUrl = '') {
+    const baseUrl = String(overrideUrl || getColabBaseUrl()).trim().replace(/\/+$/, '');
+    if (!baseUrl) return { ok: false, error: 'URL Colab belum diset.' };
+    try {
+        const res = await fetch(`${baseUrl}/health`, {
+            headers: { 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(12000)
+        });
+        if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+        const data = await res.json().catch(() => ({}));
+        return { ok: true, baseUrl, ...data };
+    } catch (err) {
+        return { ok: false, baseUrl, error: err?.message || String(err) };
+    }
+}
+
+async function stopColabRuntime() {
+    const baseUrl = getColabBaseUrl();
+    if (!baseUrl) return { ok: false, error: 'URL Colab belum diset.' };
+    const apiKey = (process.env.COLAB_API_KEY || '').trim();
+    try {
+        const res = await fetch(`${baseUrl}/shutdown`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
+            body: JSON.stringify(apiKey ? { api_key: apiKey } : {}),
+            signal: AbortSignal.timeout(12000)
+        });
+        const data = await res.json().catch(() => ({}));
+        setColabBaseUrl('');
+        return { ok: res.ok, message: data?.message || 'Perintah shutdown dikirim ke Colab.' };
+    } catch (err) {
+        setColabBaseUrl('');
+        return { ok: false, error: err?.message || String(err) };
+    }
+}
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const CHUTES_API_URL = 'https://llm.chutes.ai/v1/chat/completions';
@@ -130,10 +188,10 @@ function parseHfImagePrompt(rawInput) {
             working = (loraMatch[2] || '').trim();
             continue;
         }
-        const engineMatch = working.match(/^--?(modal|sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
+        const engineMatch = working.match(/^--?(colab|sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
         if (engineMatch) {
             const flag = engineMatch[1].toLowerCase();
-            if (flag === 'modal') engine = 'modal';
+            if (flag === 'colab') engine = 'colab';
             else if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
             else if (flag === 'anime' || flag === 'animagine') engine = 'anime';
             else engine = 'dev';
@@ -175,10 +233,10 @@ function parseHfImagePrompt(rawInput) {
             engine = 'lora';
             working = (postLora[2] || '').trim();
         } else {
-            const postEng = working.match(/^--?(modal|sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
+            const postEng = working.match(/^--?(colab|sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
             if (postEng) {
                 const flag = postEng[1].toLowerCase();
-                if (flag === 'modal') engine = 'modal';
+                if (flag === 'colab') engine = 'colab';
                 else if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
                 else if (flag === 'anime' || flag === 'animagine') engine = 'anime';
                 else engine = 'dev';
@@ -383,11 +441,8 @@ async function callGradioFluxLora({ baseUrl, loraRepo, prompt, width, height, to
     return await downloadAndConvertImage(outUrl, token);
 }
 
-async function callModalImage({ prompt, width, height, lora = null }) {
-    const url = (process.env.MODAL_IMG_URL || '').trim();
+async function callCustomGpuImage({ url, apiKey = '', label = 'Colab', prompt, width, height, lora = null }) {
     if (!url) return null;
-    const apiKey = (process.env.MODAL_API_KEY || '').trim();
-
     const res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -408,10 +463,10 @@ async function callModalImage({ prompt, width, height, lora = null }) {
     });
     if (!res.ok) {
         const errTxt = await res.text().catch(() => '');
-        throw new Error(`Modal HTTP ${res.status}${errTxt ? `: ${errTxt.slice(0, 120)}` : ''}`);
+        throw new Error(`${label} HTTP ${res.status}${errTxt ? `: ${errTxt.slice(0, 120)}` : ''}`);
     }
     const rawBuf = Buffer.from(await res.arrayBuffer());
-    if (rawBuf.length < 1000) throw new Error('Modal mengembalikan gambar kosong.');
+    if (rawBuf.length < 1000) throw new Error(`${label} mengembalikan gambar kosong.`);
 
     let finalBuf = rawBuf;
     try {
@@ -433,30 +488,33 @@ async function hfGenerateImage(rawPrompt) {
 
     const errors = [];
 
-    // 0. Priority: Modal.com Serverless GPU (RealVisXL V5.0 Lightning, uncensored, auto-start & scale-to-zero)
-    const modalImgUrl = (process.env.MODAL_IMG_URL || '').trim();
-    if (modalImgUrl && (parsed.engine === 'sdxl' || parsed.engine === 'modal' || parsed.engine === 'lora')) {
+    // 0. Priority #1: Google Colab GPU (.setcolab)
+    const colabBaseUrl = getColabBaseUrl();
+    if (colabBaseUrl && (parsed.engine === 'sdxl' || parsed.engine === 'colab' || parsed.engine === 'lora')) {
         try {
-            const modalLora = parsed.engine === 'lora' && parsed.lora && parsed.lora.includes('/') ? parsed.lora : null;
-            const res = await callModalImage({
+            const colabLora = parsed.engine === 'lora' && parsed.lora && parsed.lora.includes('/') ? parsed.lora : null;
+            const res = await callCustomGpuImage({
+                url: `${colabBaseUrl}/generate`,
+                apiKey: (process.env.COLAB_API_KEY || '').trim(),
+                label: 'Colab',
                 prompt: englishPrompt,
                 width: parsed.width,
                 height: parsed.height,
-                lora: modalLora
+                lora: colabLora
             });
             if (res?.buffer) {
                 return {
                     ok: true,
                     buffer: res.buffer,
-                    model: modalLora ? `Modal RealVisXL + LoRA (${modalLora})` : 'Modal RealVisXL V5.0 (Uncensored)',
+                    model: colabLora ? `Colab RealVisXL + LoRA (${colabLora})` : 'Colab RealVisXL V5.0 (Uncensored)',
                     ratioLabel: parsed.label,
                     prompt: parsed.prompt,
                     translatedPrompt: englishPrompt
                 };
             }
         } catch (err) {
-            console.error('[HFIMG MODAL]', err?.message || err);
-            errors.push(`Modal: ${err?.message || err}`);
+            console.error('[HFIMG COLAB]', err?.message || err);
+            errors.push(`Colab: ${err?.message || err}`);
         }
     }
 
@@ -760,11 +818,11 @@ async function hfDeepResearch(topic) {
 
     let preferredProvider = null;
     let preferredChutesModel = null;
-    const flagMatch = cleanTopic.match(/^-(modal|venice|chutes|openrouter|or|deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
+    const flagMatch = cleanTopic.match(/^-(colab|venice|chutes|openrouter|or|deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
     if (flagMatch) {
         const flag = flagMatch[1].toLowerCase();
-        if (flag === 'modal') {
-            preferredProvider = 'modal';
+        if (flag === 'colab') {
+            preferredProvider = 'colab';
         } else if (flag === 'venice') {
             preferredProvider = 'venice';
         } else if (flag === 'openrouter' || flag === 'or') {
@@ -778,16 +836,15 @@ async function hfDeepResearch(topic) {
         cleanTopic = flagMatch[2].trim();
     }
 
-    const modalAiUrl = (process.env.MODAL_AI_URL || '').trim();
-    const modalApiKey = (process.env.MODAL_API_KEY || '').trim();
+    const colabBaseUrl = getColabBaseUrl();
+    const colabApiKey = (process.env.COLAB_API_KEY || '').trim();
     const chutesKeys = shuffle(getChutesApiKeys());
     const veniceKeys = shuffle(getVeniceApiKeys());
     const openRouterKeys = shuffle(getOpenRouterApiKeys());
-    if (!modalAiUrl && !chutesKeys.length && !veniceKeys.length && !openRouterKeys.length) {
+    if (!colabBaseUrl && !chutesKeys.length && !veniceKeys.length && !openRouterKeys.length) {
         throw new Error(
-            'Belum ada provider AI di `.env`.\n' +
-            'Isi minimal salah satu di `.env`:\n' +
-            '• `MODAL_AI_URL=https://...modal.run`\n' +
+            'Belum ada provider AI aktif.\n' +
+            'Gunakan `.setcolab <url>` atau isi minimal salah satu di `.env`:\n' +
             '• `CHUTES_API_KEY=cpk_...`\n' +
             '• `VENICE_API_KEY=...`\n' +
             '• `OPENROUTER_API_KEY=sk-or-...`'
@@ -823,15 +880,15 @@ async function hfDeepResearch(topic) {
 
     const errors = [];
 
-    const tryModal = async () => {
-        if (!modalAiUrl) return null;
+    const tryColab = async () => {
+        if (!colabBaseUrl) return null;
         try {
-            const res = await fetch(modalAiUrl, {
+            const res = await fetch(`${colabBaseUrl}/chat`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     'User-Agent': USER_AGENT,
-                    ...(modalApiKey ? { Authorization: `Bearer ${modalApiKey}` } : {})
+                    ...(colabApiKey ? { Authorization: `Bearer ${colabApiKey}` } : {})
                 },
                 body: JSON.stringify({
                     messages: [
@@ -840,7 +897,7 @@ async function hfDeepResearch(topic) {
                     ],
                     temperature: 0.6,
                     max_tokens: 1536,
-                    ...(modalApiKey ? { api_key: modalApiKey } : {})
+                    ...(colabApiKey ? { api_key: colabApiKey } : {})
                 }),
                 signal: AbortSignal.timeout(180000)
             });
@@ -850,10 +907,10 @@ async function hfDeepResearch(topic) {
             }
             const answer = stripThinkBlocks(data?.choices?.[0]?.message?.content || '');
             if (!answer) throw new Error('respons kosong');
-            return { ok: true, model: `${data?.model || 'Dolphin3.0-Llama3.1-8B'} (Modal)`, answer, sources };
+            return { ok: true, model: `${data?.model || 'Dolphin3.0-Llama3.1-8B'} (Colab)`, answer, sources };
         } catch (err) {
-            console.error('[HFAI MODAL]', err?.message || err);
-            errors.push(`Modal: ${err?.message || err}`);
+            console.error('[HFAI COLAB]', err?.message || err);
+            errors.push(`Colab: ${err?.message || err}`);
             return null;
         }
     };
@@ -916,11 +973,11 @@ async function hfDeepResearch(topic) {
         return null;
     };
 
-    let order = [tryModal, tryChutes, tryVenice, tryOpenRouter];
-    if (preferredProvider === 'modal') order = [tryModal, tryChutes, tryVenice, tryOpenRouter];
-    else if (preferredProvider === 'chutes') order = [tryChutes, tryModal, tryVenice, tryOpenRouter];
-    else if (preferredProvider === 'venice') order = [tryVenice, tryModal, tryChutes, tryOpenRouter];
-    else if (preferredProvider === 'openrouter') order = [tryOpenRouter, tryModal, tryChutes, tryVenice];
+    let order = [tryColab, tryChutes, tryVenice, tryOpenRouter];
+    if (preferredProvider === 'colab') order = [tryColab, tryChutes, tryVenice, tryOpenRouter];
+    else if (preferredProvider === 'chutes') order = [tryChutes, tryColab, tryVenice, tryOpenRouter];
+    else if (preferredProvider === 'venice') order = [tryVenice, tryColab, tryChutes, tryOpenRouter];
+    else if (preferredProvider === 'openrouter') order = [tryOpenRouter, tryColab, tryChutes, tryVenice];
 
     for (const runner of order) {
         const result = await runner();
@@ -935,5 +992,9 @@ module.exports = {
     hfEditImage,
     hfDeepResearch,
     parseHfImagePrompt,
-    getHfTokens
+    getHfTokens,
+    getColabBaseUrl,
+    setColabBaseUrl,
+    checkColabHealth,
+    stopColabRuntime
 };

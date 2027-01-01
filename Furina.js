@@ -46004,6 +46004,73 @@ case 'deepresearch': {
   }
 }
 break
+//==================================================================
+case 'setcolab':
+case 'colab': {
+  if (!DinzTheCreator) return replytolak(mess.only.owner);
+  const { getColabBaseUrl, setColabBaseUrl, checkColabHealth, stopColabRuntime } = require('./scrape/huggingface');
+  const arg = (text || '').trim();
+
+  if (!arg || /^status$/i.test(arg)) {
+    const current = getColabBaseUrl();
+    if (!current) {
+      return replyFurina(
+        `🖥️ *GOOGLE COLAB GPU BACKEND*\n\n` +
+        `Status: *Nonaktif*\n\n` +
+        `📌 *Perintah:*\n` +
+        `• *${prefix}setcolab https://xxxx.trycloudflare.com* — hubungkan Colab\n` +
+        `• *${prefix}setcolab status* — cek status GPU Colab\n` +
+        `• *${prefix}setcolab stop* — matikan runtime GPU Colab sekarang\n` +
+        `• *${prefix}setcolab off* — putus URL Colab dari bot`
+      );
+    }
+    const h = await checkColabHealth(current);
+    if (h.ok) {
+      return replyFurina(
+        `✅ *COLAB GPU ONLINE*\n\n` +
+        `🔗 *URL:* ${current}\n` +
+        `🖥️ *GPU:* ${h.gpu || '-'}\n` +
+        `🎨 *SDXL:* \`${h.sdxl_model || '-'}\`\n` +
+        `🧠 *LLM:* \`${h.llm_model || '-'}\`\n` +
+        `⏱️ *Idle:* ${h.idle_seconds ?? 0}s (auto-off ${h.idle_shutdown_minutes ?? 5} menit)\n` +
+        `📊 *Request dilayani:* ${h.requests_served ?? 0}`
+      );
+    }
+    return replyFurina(`⚠️ *Colab Offline / Tidak Merespons*\n🔗 URL tersimpan: ${current}\nLog: ${h.error}`);
+  }
+
+  if (/^(off|clear|reset|hapus)$/i.test(arg)) {
+    setColabBaseUrl('');
+    return replyFurina('✅ URL Google Colab dinonaktifkan. `.hfimg` & `.hfai` kembali memakai fallback normal.');
+  }
+
+  if (/^(stop|shutdown|mati)$/i.test(arg)) {
+    const res = await stopColabRuntime();
+    if (res.ok) {
+      return replyFurina(`🛑 *Runtime Google Colab berhasil dimatikan!*\nCompute Units berhenti terpakai dan URL dihapus dari bot.`);
+    }
+    return replyFurina(`⚠️ URL Colab sudah dihapus dari bot (catatan shutdown: ${res.error || res.message}).`);
+  }
+
+  if (!/^https?:\/\//i.test(arg)) {
+    return replyFurina(`❌ URL tidak valid.\nContoh: *${prefix}setcolab https://xxxx.trycloudflare.com*`);
+  }
+
+  const saved = setColabBaseUrl(arg);
+  const h = await checkColabHealth(saved);
+  if (h.ok) {
+    return replyFurina(
+      `✅ *Google Colab GPU Berhasil Terhubung!*\n\n` +
+      `🖥️ *GPU:* ${h.gpu || '-'}\n` +
+      `🎨 *SDXL:* \`${h.sdxl_model || '-'}\`\n` +
+      `🧠 *LLM:* \`${h.llm_model || '-'}\`\n` +
+      `⏱️ *Auto-shutdown:* ${h.auto_stop_after_one_use ? 'Langsung setelah 1x pakai' : `Idle ${h.idle_shutdown_minutes ?? 5} menit`}\n\n` +
+      `Sekarang \`.hfimg\` dan \`.hfai\` otomatis memakai GPU Colab ini.`
+    );
+  }
+  return replyFurina(`⚠️ URL disimpan (${saved}), tetapi pengecekan \`/health\` belum merespons (${h.error}). Pastikan Cell 2 di Colab masih berjalan.`);
+}
+break
 case 'tebakkata': {
 if (!m.isGroup) return replytolak(mess.only.group)
   let timeout = 60000
