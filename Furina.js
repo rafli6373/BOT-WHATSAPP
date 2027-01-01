@@ -45893,6 +45893,114 @@ case 'you': {
   }
 }
 break
+//==================================================================
+case 'hfimg':
+case 'hfflux':
+case 'hfedit': {
+  const { hfGenerateImage, hfEditImage, parseHfImagePrompt } = require('./scrape/huggingface');
+  const qTarget = m.quoted ? m.quoted : m;
+  const qMime = (qTarget.msg || qTarget).mimetype || '';
+  const hasImage = /image\//i.test(qMime) && !/webp/i.test(qMime);
+  const rawPrompt = (text || '').trim();
+
+  if (!rawPrompt) {
+    return replyFurina(
+      `🤗 *HUGGINGFACE FLUX IMAGE*\n\n` +
+      `1️⃣ *Text-to-Image (FLUX.1):*\n` +
+      `• *${prefix}hfimg <prompt>* _(default 1:1)_\n` +
+      `• *${prefix}hfimg 16:9 pemandangan kota cyberpunk*\n` +
+      `• *${prefix}hfimg 9:16 astronot di bulan*\n` +
+      `📐 Ukuran: \`1:1\`, \`16:9\`, \`9:16\`, \`4:3\`, \`3:4\`\n\n` +
+      `2️⃣ *Image-to-Image (FLUX.1-Kontext):*\n` +
+      `• Reply/kirim foto lalu ketik: *${prefix}hfimg jadikan gaya anime*\n` +
+      `• Atau: *${prefix}hfedit ganti background jadi pantai*`
+    );
+  }
+
+  await Furina.sendMessage(m.chat, { react: { text: '⏳', key: m.key } }).catch(() => {});
+
+  try {
+    if (hasImage) {
+      const rawBuf = typeof qTarget.download === 'function'
+        ? await qTarget.download()
+        : await Furina.downloadMediaMessage(qTarget, 'buffer');
+      if (!rawBuf || !rawBuf.length) throw new Error('Gagal mengunduh gambar yang di-reply.');
+
+      const preparedBuf = await require('sharp')(rawBuf)
+        .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 88 })
+        .toBuffer();
+
+      const res = await hfEditImage(preparedBuf, rawPrompt);
+      await Furina.sendMessage(m.chat, {
+        image: res.buffer,
+        caption: `🤗 *HuggingFace Image-to-Image (${res.provider || 'FLUX.1-Kontext'})*\n\n🖌️ *Prompt:* ${rawPrompt}`
+      }, { quoted: m });
+      await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
+      return;
+    }
+
+    const parsed = parseHfImagePrompt(rawPrompt);
+    if (!parsed.prompt) {
+      await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
+      return replyFurina(`❌ Masukkan deskripsi gambar setelah ukuran.\nContoh: *${prefix}hfimg 16:9 kucing astronot*`);
+    }
+
+    const res = await hfGenerateImage(rawPrompt);
+    await Furina.sendMessage(m.chat, {
+      image: res.buffer,
+      caption:
+        `🤗 *HuggingFace Text-to-Image (${res.model})*\n` +
+        `📐 *Ukuran:* ${res.ratioLabel}\n` +
+        `📝 *Prompt:* ${res.prompt}`
+    }, { quoted: m });
+    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
+  } catch (err) {
+    console.error('[HFIMG ERROR]', err?.message || err);
+    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
+    await replyFurina(`❌ *Gagal memproses HuggingFace Image:*\n${err?.message || err}`);
+  }
+}
+break
+//==================================================================
+case 'hfai':
+case 'hfdeep':
+case 'deepresearch': {
+  const { hfDeepResearch } = require('./scrape/huggingface');
+  const topic = (text || '').trim();
+  if (!topic) {
+    return replyFurina(
+      `🔬 *HUGGINGFACE DEEP RESEARCH*\n\n` +
+      `Riset mendalam multi-sumber web + sintesis model open-source HuggingFace.\n\n` +
+      `📌 *Contoh:*\n` +
+      `• *${prefix + command} perbandingan baterai solid-state vs lithium-ion*\n` +
+      `• *${prefix + command} dampak AI terhadap industri kreatif 2027*`
+    );
+  }
+
+  await Furina.sendMessage(m.chat, { react: { text: '🔬', key: m.key } }).catch(() => {});
+  await replyFurina('🔬 *Sedang melakukan Deep Research (mengumpulkan sumber web & menyusun analisis)...*');
+
+  try {
+    const res = await hfDeepResearch(topic);
+    const sourceLines = (res.sources || []).slice(0, 6).map((s, i) => `${i + 1}. ${s.title}\n   ${s.url}`).join('\n');
+    const output =
+      `🔬 *DEEP RESEARCH — HuggingFace*\n` +
+      `🧠 *Model:* \`${res.model}\`\n` +
+      `📌 *Topik:* ${topic}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n\n` +
+      `${res.answer}` +
+      (sourceLines ? `\n\n📚 *Sumber Referensi:*\n${sourceLines}` : '');
+
+    await Furina.sendMessage(m.chat, { text: output.trim() }, { quoted: m });
+    await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } }).catch(() => {});
+  } catch (err) {
+    console.error('[HFAI ERROR]', err?.message || err);
+    await Furina.sendMessage(m.chat, { react: { text: '❌', key: m.key } }).catch(() => {});
+    await replyFurina(`❌ *Gagal memproses Deep Research:*\n${err?.message || err}`);
+  }
+}
+break
 case 'tebakkata': {
 if (!m.isGroup) return replytolak(mess.only.group)
   let timeout = 60000
