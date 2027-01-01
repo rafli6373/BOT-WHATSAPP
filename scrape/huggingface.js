@@ -3,6 +3,7 @@ const { editImageWithMagicEraser } = require('./autoImg2Img');
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const HF_ROUTER_URL = 'https://router.huggingface.co/v1/chat/completions';
 const CHUTES_API_URL = 'https://llm.chutes.ai/v1/chat/completions';
+const VENICE_API_URL = 'https://api.venice.ai/api/v1/chat/completions';
 
 const CHUTES_DEFAULT_MODELS = [
     'dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE',
@@ -10,6 +11,13 @@ const CHUTES_DEFAULT_MODELS = [
     'orcarouter/Qwen3.8-27B-Uncensored-TEE',
     'deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE',
     'zai-org/GLM-5.4-TEE'
+];
+
+const VENICE_DEFAULT_MODELS = [
+    'venice-uncensored-1-2',
+    'olafangensan-glm-4.7-flash-heretic',
+    'z-ai-glm-5-3-flash',
+    'qwen-4-35b-a3b'
 ];
 
 const CHUTES_MODEL_ALIASES = {
@@ -314,6 +322,20 @@ function getChutesApiKeys() {
     return [...new Set(candidates.flatMap(parseTokensValue))];
 }
 
+function getVeniceApiKeys() {
+    const candidates = [
+        process.env.VENICE_API_KEYS,
+        process.env.VENICE_API_KEY,
+        process.env['VENICE_API-KEY'],
+        process.env.VENICE_KEY,
+        process.env.VENICE_TOKEN
+    ];
+    for (const [k, v] of Object.entries(process.env)) {
+        if (/^VENICE_(?:API_)?KEY_\d+$/i.test(k) && v) candidates.push(v);
+    }
+    return [...new Set(candidates.flatMap(parseTokensValue))];
+}
+
 function getFallbackBansosKey() {
     const raw = process.env['BANSOS_API-KEY'] || process.env.BANSOS_API_KEY || process.env.BANSOS_APIKEY || '';
     return String(raw).replace(/^["'`\s]+|["'`\s]+$/g, '').trim();
@@ -427,10 +449,19 @@ async function hfDeepResearch(topic) {
     let cleanTopic = String(topic || '').trim();
     if (!cleanTopic) throw new Error('Topik riset tidak boleh kosong.');
 
+    let preferredProvider = null;
     let preferredChutesModel = null;
-    const flagMatch = cleanTopic.match(/^-(deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
+    const flagMatch = cleanTopic.match(/^-(venice|chutes|deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
     if (flagMatch) {
-        preferredChutesModel = CHUTES_MODEL_ALIASES[flagMatch[1].toLowerCase()] || null;
+        const flag = flagMatch[1].toLowerCase();
+        if (flag === 'venice') {
+            preferredProvider = 'venice';
+        } else if (flag === 'chutes') {
+            preferredProvider = 'chutes';
+        } else {
+            preferredProvider = 'chutes';
+            preferredChutesModel = CHUTES_MODEL_ALIASES[flag] || null;
+        }
         cleanTopic = flagMatch[2].trim();
     }
 
@@ -441,6 +472,9 @@ async function hfDeepResearch(topic) {
 
     const customChutesModel = (process.env.CHUTES_MODEL || '').trim();
     const chutesModels = [...new Set([preferredChutesModel, customChutesModel, ...CHUTES_DEFAULT_MODELS].filter(Boolean))];
+
+    const customVeniceModel = (process.env.VENICE_MODEL || '').trim();
+    const veniceModels = [...new Set([customVeniceModel, ...VENICE_DEFAULT_MODELS].filter(Boolean))];
 
     const customModel = (process.env.HF_CHAT_MODEL || '').trim();
     const models = [...new Set([customModel, ...HF_DEFAULT_CHAT_MODELS].filter(Boolean))];
@@ -460,21 +494,49 @@ async function hfDeepResearch(topic) {
 
     const errors = [];
 
-    // 1. Prioritas utama: Chutes.ai (DeepSeek / GLM / Qwen open-weights)
-    const chutesKeys = shuffle(getChutesApiKeys());
-    for (const cKey of chutesKeys) {
-        try {
-            const res = await synthesizeViaOpenAICompat({
-                url: CHUTES_API_URL,
-                apiKey: cKey,
-                models: chutesModels,
-                systemPrompt,
-                userPrompt
-            });
-            return { ok: true, model: `${res.model} (Chutes)`, answer: res.answer, sources };
-        } catch (err) {
-            errors.push(`Chutes: ${err?.message || err}`);
+    const tryChutes = async () => {
+        const chutesKeys = shuffle(getChutesApiKeys());
+        for (const cKey of chutesKeys) {
+            try {
+                const res = await synthesizeViaOpenAICompat({
+                    url: CHUTES_API_URL,
+                    apiKey: cKey,
+                    models: chutesModels,
+                    systemPrompt,
+                    userPrompt
+                });
+                return { ok: true, model: `${res.model} (Chutes)`, answer: res.answer, sources };
+            } catch (err) {
+                errors.push(`Chutes: ${err?.message || err}`);
+            }
         }
+        return null;
+    };
+
+    const tryVenice = async () => {
+        const veniceKeys = shuffle(getVeniceApiKeys());
+        for (const vKey of veniceKeys) {
+            try {
+                const res = await synthesizeViaOpenAICompat({
+                    url: VENICE_API_URL,
+                    apiKey: vKey,
+                    models: veniceModels,
+                    systemPrompt,
+                    userPrompt
+                });
+                return { ok: true, model: `${res.model} (Venice)`, answer: res.answer, sources };
+            } catch (err) {
+                errors.push(`Venice: ${err?.message || err}`);
+            }
+        }
+        return null;
+    };
+
+    // 1. Prioritas utama: Chutes.ai & Venice.ai (sesuai flag atau default Chutes -> Venice)
+    const primaryOrder = preferredProvider === 'venice' ? [tryVenice, tryChutes] : [tryChutes, tryVenice];
+    for (const runner of primaryOrder) {
+        const result = await runner();
+        if (result) return result;
     }
 
     // 2. Fallback: HuggingFace Inference Router (jika HF_TOKEN tersedia & masih punya kredit)
