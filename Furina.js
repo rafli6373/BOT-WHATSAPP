@@ -2609,7 +2609,15 @@ function parseGroqKeysValue(raw) {
             if (Array.isArray(parsed)) {
                 return parsed.map(k => String(k || '').trim()).filter(k => k && k !== '-');
             }
-        } catch {}
+        } catch {
+            // Dukung juga format array JS bertanda petik tunggal: ['gsk_...', 'gsk_...']
+            const inner = str.replace(/^\[|\]$/g, '');
+            const items = inner
+                .split(/[\r\n,]+/)
+                .map(k => k.replace(/^["'`\s]+|["'`\s]+$/g, '').trim())
+                .filter(k => k && k !== '-');
+            if (items.length) return items;
+        }
     }
     return str
         .split(/[\r\n,]+/)
@@ -2619,6 +2627,7 @@ function parseGroqKeysValue(raw) {
 
 function getGroqApiKeys() {
     const envCandidates = [
+        process.env.groqApiKey,
         process.env.GROQ_API_KEYS,
         process.env.GROQ_API_KEY,
         process.env['GROQ_API-KEY'],
@@ -2626,7 +2635,7 @@ function getGroqApiKeys() {
         process.env.APIKEY_GROQ
     ];
     for (const [name, value] of Object.entries(process.env)) {
-        if (/^GROQ_API_?KEY_\d+$/i.test(name) && value) {
+        if (/^(?:groqApiKey|GROQ_API_?KEY_\d+)$/i.test(name) && value) {
             envCandidates.push(value);
         }
     }
