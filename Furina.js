@@ -2596,33 +2596,59 @@ async function normalizeImageForCatbox(buffer) {
     return normalized;
 }
 
+function isValidGroqKey(val) {
+    const s = String(val || '').trim();
+    return s.length >= 20 && !/^[\[\]{}'"`]+$/.test(s);
+}
+
+function maskGroqKey(key) {
+    const s = String(key || '').trim();
+    if (s.length <= 10) return `[len=${s.length}]`;
+    return `${s.slice(0, 6)}...${s.slice(-4)} (len=${s.length})`;
+}
+
 function parseGroqKeysValue(raw) {
     if (!raw) return [];
     if (Array.isArray(raw)) {
-        return raw.map(k => String(k || '').trim()).filter(k => k && k !== '-');
+        return raw.map(k => String(k || '').replace(/^["'`\s\[\]]+|["'`\s\[\]]+$/g, '').trim()).filter(isValidGroqKey);
     }
     const str = String(raw).trim();
-    if (!str || str === '-') return [];
+    if (!str || str === '-' || str === '[' || str === '[]') return [];
     if (str.startsWith('[')) {
         try {
             const parsed = JSON.parse(str.includes('\\"') ? str.replace(/\\"/g, '"') : str);
             if (Array.isArray(parsed)) {
-                return parsed.map(k => String(k || '').trim()).filter(k => k && k !== '-');
+                return parsed.map(k => String(k || '').trim()).filter(isValidGroqKey);
             }
         } catch {
-            // Dukung juga format array JS bertanda petik tunggal: ['gsk_...', 'gsk_...']
+            // Dukung format array JS bertanda petik tunggal: ['gsk_...', 'gsk_...']
             const inner = str.replace(/^\[|\]$/g, '');
             const items = inner
                 .split(/[\r\n,]+/)
-                .map(k => k.replace(/^["'`\s]+|["'`\s]+$/g, '').trim())
-                .filter(k => k && k !== '-');
+                .map(k => k.replace(/^["'`\s\[\]]+|["'`\s\[\]]+$/g, '').trim())
+                .filter(isValidGroqKey);
             if (items.length) return items;
         }
+        return [];
     }
     return str
         .split(/[\r\n,]+/)
-        .map(k => k.replace(/^["'`\s]+|["'`\s]+$/g, '').trim())
-        .filter(k => k && k !== '-');
+        .map(k => k.replace(/^["'`\s\[\]]+|["'`\s\[\]]+$/g, '').trim())
+        .filter(isValidGroqKey);
+}
+
+function extractMultilineGroqKeysFromDotenv() {
+    try {
+        const envPath = path.join(process.cwd(), '.env');
+        if (!fs.existsSync(envPath)) return [];
+        const rawEnv = fs.readFileSync(envPath, 'utf8');
+        const blockMatch = rawEnv.match(/^\s*(?:groqApiKey|GROQ_API_KEYS?|GROQ_API-KEY|GROQ_APIKEY|APIKEY_GROQ)\s*=\s*\[([\s\S]*?)\]/im);
+        if (!blockMatch?.[1]) return [];
+        const matches = blockMatch[1].match(/gsk_[A-Za-z0-9_-]{20,}/g) || [];
+        return [...new Set(matches)];
+    } catch {
+        return [];
+    }
 }
 
 function getGroqApiKeys() {
@@ -2640,7 +2666,10 @@ function getGroqApiKeys() {
         }
     }
 
-    const envKeys = [...new Set(envCandidates.flatMap(parseGroqKeysValue))];
+    const envKeys = [...new Set([
+        ...envCandidates.flatMap(parseGroqKeysValue),
+        ...extractMultilineGroqKeysFromDotenv()
+    ])];
     if (envKeys.length > 0) return envKeys;
 
     return [...new Set(parseGroqKeysValue(global.groqApiKey))];
@@ -2652,6 +2681,32 @@ function pickGroqApiKey() {
     return keys[Math.floor(Math.random() * keys.length)];
 }
 
+async function runGroqWithFailover(executor, label = 'Groq') {
+    const keys = getGroqApiKeys();
+    if (!keys.length) {
+        throw new Error('API key Groq belum dikonfigurasi di .env (format 1 baris: groqApiKey=["gsk_..."] atau GROQ_API_KEY=gsk_...).');
+    }
+
+    const shuffled = [...keys].sort(() => Math.random() - 0.5);
+    let lastError = null;
+
+    for (let i = 0; i < shuffled.length; i++) {
+        const apiKey = shuffled[i];
+        try {
+            return await executor(apiKey);
+        } catch (err) {
+            lastError = err;
+            const status = err?.status || err?.response?.status;
+            const msg = String(err?.message || err);
+            const isKeyRetryable = status === 401 || status === 403 || status === 429 || /invalid_api_key|invalid api key|rate_limit|rate limit|organization_restricted/i.test(msg);
+            console.warn(`[${label}] Key #${i + 1}/${shuffled.length} (${maskGroqKey(apiKey)}) gagal (${status || 'ERR'}): ${msg.slice(0, 140)}`);
+            if (!isKeyRetryable || i === shuffled.length - 1) break;
+        }
+    }
+
+    throw lastError || new Error('Semua API key Groq gagal merespons.');
+}
+
 async function FurinaAutoVisionAI(sourceMsg, question = '') {
     try {
         const target = sourceMsg && sourceMsg.quoted ? sourceMsg.quoted : sourceMsg;
@@ -2661,35 +2716,60 @@ async function FurinaAutoVisionAI(sourceMsg, question = '') {
 
         if (!buffer || !buffer.length) throw new Error('Gambar tidak berhasil diunduh.');
 
-        const apiKey = pickGroqApiKey();
-        if (!apiKey) throw new Error('API key Groq belum dikonfigurasi di .env (GROQ_API_KEY / GROQ_API_KEYS).');
-
         const imageBuffer = await require('sharp')(buffer)
             .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
             .jpeg({ quality: 80 })
             .toBuffer();
         const Groq = require('groq-sdk');
-        const groq = new Groq({ apiKey });
         const session = getAutoAiGcSession();
         const userText = String(question || '').trim() || 'Jelaskan isi gambar ini.';
-        const completion = await groq.chat.completions.create({
-            model: process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b',
-            messages: [{
-                role: 'system',
-                content: 'Kamu adalah Furina | MD, asisten AI WhatsApp. Jawab pertanyaan pengguna berdasarkan gambar. Jika pengguna tidak memberi pertanyaan, jelaskan isi gambar dengan jelas dan ringkas. Gunakan bahasa Indonesia dan jangan mengarang detail yang tidak terlihat.'
-            }, ...session.messages, {
-                role: 'user',
-                content: [
-                    { type: 'text', text: userText },
-                    { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBuffer.toString('base64')}` } }
-                ]
-            }],
-            max_tokens: 1024,
-            temperature: 0.7
-        });
+        const visionModels = [...new Set([
+            process.env.GROQ_VISION_MODEL,
+            'meta-llama/llama-4-scout-17b-16e-instruct',
+            'qwen/qwen3.8-27b'
+        ].filter(Boolean))];
 
-        const answer = completion.choices?.[0]?.message?.content?.trim();
-        if (!answer) throw new Error('Model vision Groq tidak mengembalikan jawaban.');
+        const answer = await runGroqWithFailover(async (apiKey) => {
+            const groq = new Groq({ apiKey });
+            let modelErr = null;
+            for (const model of visionModels) {
+                try {
+                    const completion = await groq.chat.completions.create({
+                        model,
+                        messages: [{
+                            role: 'system',
+                            content: 'Kamu adalah Furina | MD, asisten AI WhatsApp. Jawab pertanyaan pengguna berdasarkan gambar. Jika pengguna tidak memberi pertanyaan, jelaskan isi gambar dengan jelas dan ringkas. Gunakan bahasa Indonesia dan jangan mengarang detail yang tidak terlihat.'
+                        }, ...session.messages, {
+                            role: 'user',
+                            content: [
+                                { type: 'text', text: userText },
+                                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBuffer.toString('base64')}` } }
+                            ]
+                        }],
+                        max_tokens: 1024,
+                        temperature: 0.7
+                    });
+                    const textAns = completion.choices?.[0]?.message?.content?.trim();
+                    if (textAns) return textAns;
+                } catch (err) {
+                    modelErr = err;
+                    const status = err?.status || err?.response?.status;
+                    const msg = String(err?.message || err);
+                    // Jika 401/403/429 (masalah key), langsung lempar keluar agar failover ke key berikutnya
+                    if (status === 401 || status === 403 || status === 429 || /invalid_api_key|rate_limit/i.test(msg)) {
+                        throw err;
+                    }
+                    // Jika model tidak ditemukan/deprecated (400/404), coba model vision berikutnya
+                    if (status === 400 || status === 404 || /model_not_found|decommissioned|does not exist/i.test(msg)) {
+                        console.warn(`[AutoAIGC Vision] Model ${model} tidak tersedia, beralih ke model berikutnya...`);
+                        continue;
+                    }
+                    throw err;
+                }
+            }
+            throw modelErr || new Error('Model vision Groq tidak mengembalikan jawaban.');
+        }, 'AutoAIGC Vision');
+
         saveAutoAiGcTurn(session, userText, answer);
         await reply(answer);
         return true;
@@ -49449,9 +49529,8 @@ case 'chatgpt':
 case 'open-ai': {
     if (!text) return replyFurina(`*• Example:* ${prefix + command} Siapakah orang yang telah menemukan Komputer di jaman Majapahit`);
 
-    const apiKey = pickGroqApiKey();
-    if (!apiKey) {
-        return replyFurina('❌ API key Groq belum dikonfigurasi. Tambahkan `GROQ_API_KEY` atau `GROQ_API_KEYS` di `.env`.');
+    if (!getGroqApiKeys().length) {
+        return replyFurina('❌ API key Groq belum dikonfigurasi. Tambahkan `groqApiKey` atau `GROQ_API_KEY` di `.env`.');
     }
 
     await Furina.sendMessage(m.chat, { react: { text: "⏱️", key: m.key } });
@@ -49462,22 +49541,25 @@ case 'open-ai': {
 
     try {
         const Groq = require('groq-sdk');
-        const groq = new Groq({ apiKey });
-        const completion = await groq.chat.completions.create({
-            model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
-            messages: [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: text }
-            ],
-            max_completion_tokens: 1024,
-            temperature: 0.7
-        });
-        const answer = completion.choices?.[0]?.message?.content?.trim();
-        if (!answer) throw new Error('Groq tidak mengembalikan jawaban.');
+        const answer = await runGroqWithFailover(async (apiKey) => {
+            const groq = new Groq({ apiKey });
+            const completion = await groq.chat.completions.create({
+                model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+                messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: text }
+                ],
+                max_completion_tokens: 1024,
+                temperature: 0.7
+            });
+            const textAns = completion.choices?.[0]?.message?.content?.trim();
+            if (!textAns) throw new Error('Groq tidak mengembalikan jawaban.');
+            return textAns;
+        }, 'OPENAI');
         await reply(answer);
         await Furina.sendMessage(m.chat, { react: { text: '✅', key: m.key } });
     } catch (error) {
-        console.error('[OPENAI] Groq GPT-OSS gagal menjawab:', error);
+        console.error('[OPENAI] Groq GPT-OSS gagal menjawab:', error?.message || error);
         await Furina.sendMessage(m.chat, { react: { text: '💢', key: m.key } });
         await replyFurina(`❌ GPT-OSS 120B gagal menjawab: ${error.message}`);
     }
