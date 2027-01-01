@@ -112,11 +112,12 @@ function shuffle(arr) {
 
 function parseHfImagePrompt(rawInput) {
     let working = String(rawInput || '').trim();
-    const def = { prompt: working, ...HF_IMAGE_SIZES['1:1'], explicit: false, engine: 'flux', lora: null };
+    const def = { prompt: working, ...HF_IMAGE_SIZES['1:1'], explicit: false, engine: 'sdxl', lora: null };
     if (!working) return def;
 
-    let engine = 'flux';
+    let engine = 'sdxl';
     let lora = null;
+    let engineExplicit = false;
 
     // Extract optional engine / LoRA flags anywhere at the start (can combine with aspect ratio in any order)
     for (let pass = 0; pass < 3; pass++) {
@@ -125,6 +126,7 @@ function parseHfImagePrompt(rawInput) {
             const rawLora = loraMatch[1].trim();
             lora = HF_LORA_PRESETS[rawLora.toLowerCase()] || rawLora;
             engine = 'lora';
+            engineExplicit = true;
             working = (loraMatch[2] || '').trim();
             continue;
         }
@@ -133,8 +135,8 @@ function parseHfImagePrompt(rawInput) {
             const flag = engineMatch[1].toLowerCase();
             if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
             else if (flag === 'anime' || flag === 'animagine') engine = 'anime';
-            else if (flag === 'dev') engine = 'dev';
-            else engine = 'flux';
+            else engine = 'dev';
+            engineExplicit = true;
             working = (engineMatch[2] || '').trim();
             continue;
         }
@@ -164,7 +166,7 @@ function parseHfImagePrompt(rawInput) {
     }
 
     // Allow flag placed right after aspect ratio (e.g. "16:9 -anime ...")
-    if (engine === 'flux') {
+    if (!engineExplicit) {
         const postLora = working.match(/^--?lora(?:\s+|=)([^\s]+)(?:\s+(.+))?$/is);
         if (postLora) {
             const rawLora = postLora[1].trim();
@@ -177,7 +179,7 @@ function parseHfImagePrompt(rawInput) {
                 const flag = postEng[1].toLowerCase();
                 if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
                 else if (flag === 'anime' || flag === 'animagine') engine = 'anime';
-                else if (flag === 'dev') engine = 'dev';
+                else engine = 'dev';
                 working = (postEng[2] || '').trim();
             }
         }
@@ -482,18 +484,23 @@ async function hfGenerateImage(rawPrompt) {
             }
         ];
     } else {
+        // Default: Stable Diffusion XL (SDXL-Lightning)
         spaces = [
             {
-                name: 'FLUX.1-schnell',
-                baseUrl: 'https://black-forest-labs-flux-1-schnell.hf.space',
-                endpoint: 'infer',
-                data: [englishPrompt, 0, true, parsed.width, parsed.height, 4]
+                name: 'SDXL-Lightning (4-Step)',
+                mode: 'queue',
+                apiPrefix: '',
+                fnIndex: 0,
+                baseUrl: 'https://ap123-sdxl-lightning.hf.space',
+                data: [englishPrompt, '4-Step']
             },
             {
-                name: 'FLUX.1-dev',
-                baseUrl: 'https://black-forest-labs-flux-1-dev.hf.space',
-                endpoint: 'infer',
-                data: [englishPrompt, 0, true, parsed.width, parsed.height, 3.5, 24]
+                name: 'SDXL-Lightning (8-Step)',
+                mode: 'queue',
+                apiPrefix: '',
+                fnIndex: 0,
+                baseUrl: 'https://ap123-sdxl-lightning.hf.space',
+                data: [englishPrompt, '8-Step']
             }
         ];
     }

@@ -45905,14 +45905,13 @@ case 'hfedit': {
 
   if (!rawPrompt) {
     return replyFurina(
-      `🤗 *HUGGINGFACE IMAGE (FLUX / SDXL / LoRA)*\n\n` +
-      `1️⃣ *Text-to-Image (FLUX.1 / SDXL / Anime / LoRA):*\n` +
-      `• *${prefix}hfimg <prompt>* _(default FLUX 1:1)_\n` +
-      `• *${prefix}hfimg 16:9 pemandangan kota cyberpunk*\n` +
-      `• *${prefix}hfimg -sdxl astronot di bulan* _(Stable Diffusion XL)_\n` +
-      `• *${prefix}hfimg -anime gadis samurai di bawah sakura* _(Animagine XL 4.0)_\n` +
+      `🤗 *HUGGINGFACE IMAGE (SDXL / Anime / LoRA)*\n\n` +
+      `1️⃣ *Text-to-Image (Default: Stable Diffusion XL):*\n` +
+      `• *${prefix}hfimg <prompt>* _(default SDXL 1:1)_\n` +
+      `• *${prefix}hfimg -anime 9:16 gadis samurai di bawah sakura* _(Animagine XL 4.0)_\n` +
       `• *${prefix}hfimg -lora realistic potret pria di kafe* _(FLUX + LoRA)_\n` +
       `• *${prefix}hfimg -lora user/repo-lora <prompt>* _(Custom LoRA HF)_\n` +
+      `• *${prefix}hfimg -dev 16:9 kota cyberpunk* _(FLUX.1-dev)_\n` +
       `🎨 Preset LoRA: \`realistic\`, \`anime\`, \`comic\`, \`vector\`, \`3d\`, \`vhs\`, \`blockprint\`\n` +
       `📐 Ukuran: \`1:1\`, \`16:9\`, \`9:16\`, \`4:3\`, \`3:4\`\n\n` +
       `2️⃣ *Image-to-Image (FLUX.1-Kontext):*\n` +
