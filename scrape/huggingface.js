@@ -27,7 +27,7 @@ async function checkColabHealth(overrideUrl = '') {
     if (!baseUrl) return { ok: false, error: 'URL Colab belum diset.' };
     try {
         const res = await fetch(`${baseUrl}/health`, {
-            headers: { 'User-Agent': USER_AGENT },
+            headers: { 'User-Agent': USER_AGENT, 'ngrok-skip-browser-warning': 'true' },
             signal: AbortSignal.timeout(12000)
         });
         if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
@@ -45,7 +45,7 @@ async function stopColabRuntime() {
     try {
         const res = await fetch(`${baseUrl}/shutdown`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
+            headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT, 'ngrok-skip-browser-warning': 'true' },
             body: JSON.stringify(apiKey ? { api_key: apiKey } : {}),
             signal: AbortSignal.timeout(12000)
         });
@@ -446,7 +446,7 @@ async function pollColabJob(baseUrl, jobId, kind = 'chat', maxWaitMs = 360000) {
     while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 3000));
         const res = await fetch(`${baseUrl}/job/${encodeURIComponent(jobId)}`, {
-            headers: { 'User-Agent': USER_AGENT },
+            headers: { 'User-Agent': USER_AGENT, 'ngrok-skip-browser-warning': 'true' },
             signal: AbortSignal.timeout(30000)
         });
         const ct = res.headers.get('content-type') || '';
@@ -479,6 +479,7 @@ async function callCustomGpuImage({ url, apiKey = '', label = 'Colab', prompt, w
         headers: {
             'Content-Type': 'application/json',
             'User-Agent': USER_AGENT,
+            'ngrok-skip-browser-warning': 'true',
             ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
         },
         body: JSON.stringify({
@@ -927,6 +928,7 @@ async function hfDeepResearch(topic) {
                 headers: {
                     'Content-Type': 'application/json',
                     'User-Agent': USER_AGENT,
+                    'ngrok-skip-browser-warning': 'true',
                     ...(colabApiKey ? { Authorization: `Bearer ${colabApiKey}` } : {})
                 },
                 body: JSON.stringify({
