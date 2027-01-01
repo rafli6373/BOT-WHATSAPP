@@ -1,268 +1,180 @@
-const crypto = require('crypto');
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-const IKY_PROXY_URL = 'https://api.ikyyxd.my.id/v2l/proxy-free/ikyy-xsample';
-const CONFIG = {
-    baseUrl: 'https://api-v2.imgupscaler.ai',
-    referer: 'https://magiceraser.org/',
-    origin: 'https://magiceraser.org',
-    userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36'
-};
-
-function generateRandomSerial() {
-    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-        const r = Math.random() * 16 | 0;
-        const v = c === 'x' ? r : (r & 0x3 | 0x8);
-        return v.toString(16);
-    });
+async function translateToEnglishIfNeeded(prompt) {
+    const clean = String(prompt || '').trim();
+    if (!clean) return clean;
+    try {
+        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(clean)}`;
+        const res = await fetch(url, {
+            headers: { 'User-Agent': USER_AGENT },
+            signal: AbortSignal.timeout(8000)
+        });
+        if (!res.ok) return clean;
+        const data = await res.json();
+        const translated = Array.isArray(data?.[0])
+            ? data[0].map((seg) => (Array.isArray(seg) ? seg[0] : '')).join('').trim()
+            : '';
+        return translated || clean;
+    } catch {
+        return clean;
+    }
 }
 
-function getCleanHeaders(formHeaders = {}) {
+function getHfHeaders(extra = {}) {
+    const token = (process.env.HF_TOKEN || process.env.HUGGINGFACE_TOKEN || '').trim();
     return {
-        'User-Agent': CONFIG.userAgent,
-        'Origin': CONFIG.origin,
-        'Referer': CONFIG.referer,
-        'Product-Code': 'magiceraser',
-        'Product-Serial': generateRandomSerial(),
-        'Router-Key': 'photo_editor_me_v6',
-        'Sec-Ch-Ua': '"Chromium";v="139", "Not;A=Brand";v="99"',
-        'Sec-Ch-Ua-Mobile': '?1',
-        'Sec-Ch-Ua-Platform': '"Android"',
-        ...formHeaders
+        'User-Agent': USER_AGENT,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...extra
     };
 }
 
-function shuffle(arr) {
-    const out = [...arr];
-    for (let i = out.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [out[i], out[j]] = [out[j], out[i]];
-    }
-    return out;
-}
+async function runGradioImageEdit({ baseUrl, endpoint = 'infer', imageBuffer, buildData, timeoutMs = 110000 }) {
+    const upForm = new FormData();
+    upForm.append('files', new Blob([imageBuffer], { type: 'image/jpeg' }), 'input.jpg');
 
-async function uploadImageToPublicUrl(buffer) {
-    const uploaders = [
-        {
-            name: 'tmpfiles.org',
-            run: async () => {
-                const form = new FormData();
-                form.append('file', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
-                const res = await fetch('https://tmpfiles.org/api/v1/upload', {
-                    method: 'POST',
-                    headers: { 'User-Agent': CONFIG.userAgent },
-                    body: form,
-                    signal: AbortSignal.timeout(20000)
-                });
-                const json = await res.json();
-                const rawUrl = json?.data?.url;
-                if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl)) {
-                    return rawUrl.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
-                }
-                throw new Error(`HTTP ${res.status}`);
-            }
-        },
-        {
-            name: 'litterbox',
-            run: async () => {
-                const form = new FormData();
-                form.append('reqtype', 'fileupload');
-                form.append('time', '1h');
-                form.append('fileToUpload', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
-                const res = await fetch('https://litterbox.catbox.moe/resources/internals/api.php', {
-                    method: 'POST',
-                    headers: { 'User-Agent': CONFIG.userAgent },
-                    body: form,
-                    signal: AbortSignal.timeout(20000)
-                });
-                const text = (await res.text()).trim();
-                if (res.ok && /^https?:\/\//i.test(text)) return text;
-                throw new Error(`HTTP ${res.status}`);
-            }
-        },
-        {
-            name: 'qu.ax',
-            run: async () => {
-                const form = new FormData();
-                form.append('files[]', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
-                const res = await fetch('https://qu.ax/upload.php', {
-                    method: 'POST',
-                    headers: { 'User-Agent': CONFIG.userAgent },
-                    body: form,
-                    signal: AbortSignal.timeout(20000)
-                });
-                const json = await res.json();
-                const url = json?.files?.[0]?.url;
-                if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) return url.trim();
-                throw new Error(`HTTP ${res.status}`);
-            }
-        },
-        {
-            name: 'uguu.se',
-            run: async () => {
-                const form = new FormData();
-                form.append('files[]', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
-                const res = await fetch('https://uguu.se/upload.php', {
-                    method: 'POST',
-                    headers: { 'User-Agent': CONFIG.userAgent },
-                    body: form,
-                    signal: AbortSignal.timeout(20000)
-                });
-                const json = await res.json();
-                const url = json?.files?.[0]?.url;
-                if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) return url.trim();
-                throw new Error(`HTTP ${res.status}`);
-            }
-        },
-        {
-            name: 'catbox.moe',
-            run: async () => {
-                const form = new FormData();
-                form.append('reqtype', 'fileupload');
-                form.append('fileToUpload', new Blob([buffer], { type: 'image/jpeg' }), 'image.jpg');
-                const res = await fetch('https://catbox.moe/user/api.php', {
-                    method: 'POST',
-                    headers: { 'User-Agent': CONFIG.userAgent },
-                    body: form,
-                    signal: AbortSignal.timeout(20000)
-                });
-                const text = (await res.text()).trim();
-                if (/^https?:\/\//i.test(text)) return text;
-                throw new Error(`HTTP ${res.status}`);
-            }
-        }
-    ];
-
-    const errs = [];
-    for (const up of uploaders) {
-        try {
-            const url = await up.run();
-            if (url) return url;
-        } catch (err) {
-            errs.push(`${up.name}: ${err?.message || err}`);
-        }
-    }
-
-    throw new Error(`Gagal mengunggah gambar sementara (${errs.join('; ')}).`);
-}
-
-async function fetchProxyList() {
-    const axios = require('axios');
-    const res = await axios.get(IKY_PROXY_URL, { timeout: 12000 });
-    if (!Array.isArray(res.data) || res.data.length === 0) {
-        throw new Error('Daftar proxy kosong.');
-    }
-    const proxies = res.data.map((p) => {
-        const parts = String(p || '').split(':');
-        if (parts.length !== 4) return null;
-        const [host, port, username, password] = parts;
-        const portNum = parseInt(port, 10);
-        if (!host || !portNum) return null;
-        return {
-            protocol: 'http',
-            host,
-            port: portNum,
-            auth: { username, password }
-        };
-    }).filter(Boolean);
-
-    if (!proxies.length) throw new Error('Tidak ada proxy valid yang tersedia.');
-    return shuffle(proxies);
-}
-
-async function createEditJob(apiClient, imgUrl, prompt) {
-    const FormData = require('form-data');
-    const form = new FormData();
-    form.append('model_name', 'magiceraser_v6');
-    form.append('prompt', prompt);
-    form.append('original_image_url', imgUrl);
-    form.append('aspect_ratio', 'default');
-    form.append('output_format', 'jpg');
-    form.append('mode', 'editor');
-    form.append('megapixels', '1');
-
-    const res = await apiClient.post('/api/runtime/jobs/create-job', form, {
-        headers: getCleanHeaders(form.getHeaders())
+    const upRes = await fetch(`${baseUrl}/gradio_api/upload`, {
+        method: 'POST',
+        headers: getHfHeaders(),
+        body: upForm,
+        signal: AbortSignal.timeout(25000)
     });
+    if (!upRes.ok) {
+        throw new Error(`Upload gagal (HTTP ${upRes.status}).`);
+    }
+    const upJson = await upRes.json();
+    const uploadedPath = Array.isArray(upJson) ? upJson[0] : null;
+    if (!uploadedPath) {
+        throw new Error('Server tidak mengembalikan path file upload.');
+    }
 
-    if (res.status !== 200 || !res.data?.code) {
-        throw new Error(res.data?.message?.en || `Server Error (HTTP ${res.status})`);
+    const fileData = { path: uploadedPath, meta: { _type: 'gradio.FileData' } };
+    const callRes = await fetch(`${baseUrl}/gradio_api/call/${endpoint}`, {
+        method: 'POST',
+        headers: getHfHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ data: buildData(fileData) }),
+        signal: AbortSignal.timeout(25000)
+    });
+    if (!callRes.ok) {
+        throw new Error(`Antrean gagal dibuat (HTTP ${callRes.status}).`);
     }
-    if (res.data.code !== 100000) {
-        const msg = res.data.message?.en || `API Error (Code: ${res.data.code})`;
-        if (/insufficient/i.test(msg)) throw new Error('INSUFFICIENT_CREDITS');
-        throw new Error(msg);
+    const callJson = await callRes.json();
+    const eventId = callJson?.event_id;
+    if (!eventId) {
+        throw new Error('Server tidak mengembalikan event_id.');
     }
-    return res.data.result.job_id;
+
+    const sseRes = await fetch(`${baseUrl}/gradio_api/call/${endpoint}/${eventId}`, {
+        headers: getHfHeaders({ Accept: 'text/event-stream' }),
+        signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!sseRes.ok) {
+        throw new Error(`Gagal membaca hasil antrean (HTTP ${sseRes.status}).`);
+    }
+
+    const sseText = await sseRes.text();
+    const lines = sseText.split(/\r?\n/);
+    let currentEvent = '';
+    let errorDetail = '';
+
+    for (const line of lines) {
+        if (line.startsWith('event:')) {
+            currentEvent = line.slice(6).trim();
+            continue;
+        }
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+
+        if (currentEvent === 'error') {
+            errorDetail = payload && payload !== 'null' ? payload : 'Kuota GPU gratis sementara penuh / error server.';
+            break;
+        }
+        if (currentEvent === 'complete') {
+            let parsed;
+            try {
+                parsed = JSON.parse(payload);
+            } catch {
+                throw new Error('Respons hasil edit tidak valid.');
+            }
+            const first = Array.isArray(parsed) ? parsed[0] : parsed;
+            const imgObj = Array.isArray(first) ? (first[0]?.image || first[0]) : first;
+            const outUrl = imgObj?.url || (imgObj?.path ? `${baseUrl}/gradio_api/file=${imgObj.path}` : null);
+            if (!outUrl) {
+                throw new Error('URL gambar hasil edit tidak ditemukan.');
+            }
+
+            const imgRes = await fetch(outUrl, {
+                headers: getHfHeaders(),
+                signal: AbortSignal.timeout(30000)
+            });
+            if (!imgRes.ok) {
+                throw new Error(`Gagal mengunduh gambar hasil (HTTP ${imgRes.status}).`);
+            }
+            const rawOut = Buffer.from(await imgRes.arrayBuffer());
+            if (rawOut.length < 1000) {
+                throw new Error('File gambar hasil edit terlalu kecil.');
+            }
+
+            // Konversi WebP/PNG hasil Space ke JPEG agar 100% kompatibel dengan WhatsApp
+            let finalBuf = rawOut;
+            try {
+                const sharp = require('sharp');
+                finalBuf = await sharp(rawOut).jpeg({ quality: 92 }).toBuffer();
+            } catch {}
+
+            return {
+                ok: true,
+                buffer: finalBuf,
+                url: outUrl
+            };
+        }
+    }
+
+    throw new Error(errorDetail || 'Proses edit gambar tidak menghasilkan output.');
 }
 
-async function pollEditJob(apiClient, jobId, maxAttempts = 35, intervalMs = 3000) {
-    for (let i = 1; i <= maxAttempts; i++) {
-        const res = await apiClient.get(`/api/runtime/jobs/get-job/${jobId}`, {
-            headers: getCleanHeaders()
-        });
-        const status = res.data?.result?.status;
-        if (status === 1 && res.data?.result?.output_url) {
-            return res.data.result.output_url;
-        }
-        if (status === -1) {
-            throw new Error('Proses edit AI ditolak atau gagal di server.');
-        }
-        await new Promise((r) => setTimeout(r, intervalMs));
-    }
-    throw new Error('Timeout menunggu hasil edit AI.');
-}
-
-async function editImageWithMagicEraser(imageBuffer, prompt, { maxProxyTries = 12 } = {}) {
+async function editImageWithMagicEraser(imageBuffer, prompt) {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) throw new Error('Prompt edit gambar kosong.');
     if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length < 256) {
         throw new Error('Buffer gambar tidak valid.');
     }
 
-    const axios = require('axios');
-    const imageUrl = await uploadImageToPublicUrl(imageBuffer);
-    const proxies = await fetchProxyList();
-    const tries = Math.min(proxies.length, Math.max(1, maxProxyTries));
+    const englishPrompt = await translateToEnglishIfNeeded(cleanPrompt);
+    const providers = [
+        {
+            name: 'FLUX.1-Kontext',
+            baseUrl: 'https://black-forest-labs-flux-1-kontext-dev.hf.space',
+            endpoint: 'infer',
+            buildData: (img) => [img, englishPrompt, 0, true, 2.5, 24]
+        },
+        {
+            name: 'Qwen-Image-Edit',
+            baseUrl: 'https://qwen-qwen-image-edit.hf.space',
+            endpoint: 'infer',
+            buildData: (img) => [img, englishPrompt, 0, true, 4, 28, true]
+        }
+    ];
 
-    let lastError = null;
-    for (let i = 0; i < tries; i++) {
-        const apiClient = axios.create({
-            baseURL: CONFIG.baseUrl,
-            timeout: 25000,
-            validateStatus: () => true,
-            proxy: proxies[i]
-        });
-
+    const errors = [];
+    for (const provider of providers) {
         try {
-            await apiClient.get('/api/pai/common/system-parameters', {
-                params: { full_key: 'router_free.photo_editor_me_v6' },
-                headers: getCleanHeaders()
-            }).catch(() => {});
-
-            const jobId = await createEditJob(apiClient, imageUrl, cleanPrompt);
-            const outputUrl = await pollEditJob(apiClient, jobId);
-
-            // Download hasil ke buffer agar aman dikirim lewat WhatsApp
-            const imgRes = await axios.get(outputUrl, {
-                responseType: 'arraybuffer',
-                timeout: 30000
+            console.log(`[AutoImg2Img] Memproses via ${provider.name} (prompt="${englishPrompt.slice(0, 80)}")...`);
+            const result = await runGradioImageEdit({
+                baseUrl: provider.baseUrl,
+                endpoint: provider.endpoint,
+                imageBuffer,
+                buildData: provider.buildData
             });
-            const outBuf = Buffer.from(imgRes.data);
-            if (outBuf.length < 1000) throw new Error('File gambar hasil edit terlalu kecil.');
-
-            return {
-                ok: true,
-                buffer: outBuf,
-                url: outputUrl
-            };
+            return { ...result, provider: provider.name, translatedPrompt: englishPrompt };
         } catch (err) {
-            lastError = err;
-            console.warn(`[AutoImg2Img] Proxy #${i + 1}/${tries} gagal: ${err?.message || err}`);
+            const msg = err?.message || String(err);
+            console.warn(`[AutoImg2Img] ${provider.name} gagal: ${msg}`);
+            errors.push(`${provider.name}: ${msg}`);
         }
     }
 
-    throw lastError || new Error('Semua server edit gambar sedang sibuk. Coba lagi sebentar.');
+    throw new Error(`Semua server edit gambar sedang sibuk (${errors.join(' | ')}). Coba lagi beberapa saat.`);
 }
 
 function parseAutoImg2ImgPrompt(rawText) {
@@ -291,5 +203,6 @@ function parseAutoImg2ImgPrompt(rawText) {
 
 module.exports = {
     editImageWithMagicEraser,
+    editImageAuto: editImageWithMagicEraser,
     parseAutoImg2ImgPrompt
 };
