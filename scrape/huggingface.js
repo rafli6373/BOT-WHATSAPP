@@ -2,6 +2,22 @@ const { editImageWithMagicEraser } = require('./autoImg2Img');
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const HF_ROUTER_URL = 'https://router.huggingface.co/v1/chat/completions';
+const CHUTES_API_URL = 'https://llm.chutes.ai/v1/chat/completions';
+
+const CHUTES_DEFAULT_MODELS = [
+    'dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE',
+    'dealignai/GLM-5.3-Flash-UNCENSORED-TEE',
+    'orcarouter/Qwen3.8-27B-Uncensored-TEE',
+    'deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE',
+    'zai-org/GLM-5.4-TEE'
+];
+
+const CHUTES_MODEL_ALIASES = {
+    deepseek: 'dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE',
+    ds: 'dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE',
+    glm: 'dealignai/GLM-5.3-Flash-UNCENSORED-TEE',
+    qwen: 'orcarouter/Qwen3.8-27B-Uncensored-TEE'
+};
 
 const HF_DEFAULT_CHAT_MODELS = [
     'deepseek-ai/DeepSeek-V4.1-Flash',
@@ -284,6 +300,20 @@ function stripThinkBlocks(text) {
         .trim();
 }
 
+function getChutesApiKeys() {
+    const candidates = [
+        process.env.CHUTES_API_KEYS,
+        process.env.CHUTES_API_KEY,
+        process.env['CHUTES_API-KEY'],
+        process.env.CHUTES_KEY,
+        process.env.CHUTES_TOKEN
+    ];
+    for (const [k, v] of Object.entries(process.env)) {
+        if (/^CHUTES_(?:API_)?KEY_\d+$/i.test(k) && v) candidates.push(v);
+    }
+    return [...new Set(candidates.flatMap(parseTokensValue))];
+}
+
 function getFallbackBansosKey() {
     const raw = process.env['BANSOS_API-KEY'] || process.env.BANSOS_API_KEY || process.env.BANSOS_APIKEY || '';
     return String(raw).replace(/^["'`\s]+|["'`\s]+$/g, '').trim();
@@ -394,13 +424,23 @@ async function synthesizeViaGemini({ keys, systemPrompt, userPrompt }) {
 }
 
 async function hfDeepResearch(topic) {
-    const cleanTopic = String(topic || '').trim();
+    let cleanTopic = String(topic || '').trim();
     if (!cleanTopic) throw new Error('Topik riset tidak boleh kosong.');
+
+    let preferredChutesModel = null;
+    const flagMatch = cleanTopic.match(/^-(deepseek|ds|glm|qwen)\s+([\s\S]+)$/i);
+    if (flagMatch) {
+        preferredChutesModel = CHUTES_MODEL_ALIASES[flagMatch[1].toLowerCase()] || null;
+        cleanTopic = flagMatch[2].trim();
+    }
 
     const sources = await gatherDeepResearchSources(cleanTopic);
     const contextBlock = sources.length
         ? sources.map((s, i) => `[${i + 1}] ${s.title}\nURL: ${s.url}\nRingkasan: ${s.snippet}`).join('\n\n')
         : 'Tidak ada hasil pencarian web tambahan; gunakan pengetahuan mendalam yang akurat.';
+
+    const customChutesModel = (process.env.CHUTES_MODEL || '').trim();
+    const chutesModels = [...new Set([preferredChutesModel, customChutesModel, ...CHUTES_DEFAULT_MODELS].filter(Boolean))];
 
     const customModel = (process.env.HF_CHAT_MODEL || '').trim();
     const models = [...new Set([customModel, ...HF_DEFAULT_CHAT_MODELS].filter(Boolean))];
@@ -420,7 +460,24 @@ async function hfDeepResearch(topic) {
 
     const errors = [];
 
-    // 1. Prioritas utama: HuggingFace Inference Router (jika HF_TOKEN tersedia & masih punya kredit)
+    // 1. Prioritas utama: Chutes.ai (DeepSeek / GLM / Qwen open-weights)
+    const chutesKeys = shuffle(getChutesApiKeys());
+    for (const cKey of chutesKeys) {
+        try {
+            const res = await synthesizeViaOpenAICompat({
+                url: CHUTES_API_URL,
+                apiKey: cKey,
+                models: chutesModels,
+                systemPrompt,
+                userPrompt
+            });
+            return { ok: true, model: `${res.model} (Chutes)`, answer: res.answer, sources };
+        } catch (err) {
+            errors.push(`Chutes: ${err?.message || err}`);
+        }
+    }
+
+    // 2. Fallback: HuggingFace Inference Router (jika HF_TOKEN tersedia & masih punya kredit)
     const tokens = shuffle(getHfTokens());
     for (const token of tokens) {
         try {
