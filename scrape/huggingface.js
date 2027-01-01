@@ -36,17 +36,29 @@ const CHUTES_MODEL_ALIASES = {
 };
 
 const HF_IMAGE_SIZES = {
-    '1:1': { width: 1024, height: 1024, label: '1:1 (1024x1024)' },
-    'square': { width: 1024, height: 1024, label: '1:1 (1024x1024)' },
-    'kotak': { width: 1024, height: 1024, label: '1:1 (1024x1024)' },
-    '16:9': { width: 1280, height: 768, label: '16:9 (1280x768)' },
-    'landscape': { width: 1280, height: 768, label: '16:9 (1280x768)' },
-    'horizontal': { width: 1280, height: 768, label: '16:9 (1280x768)' },
-    '9:16': { width: 768, height: 1280, label: '9:16 (768x1280)' },
-    'portrait': { width: 768, height: 1280, label: '9:16 (768x1280)' },
-    'vertical': { width: 768, height: 1280, label: '9:16 (768x1280)' },
-    '4:3': { width: 1152, height: 896, label: '4:3 (1152x896)' },
-    '3:4': { width: 896, height: 1152, label: '3:4 (896x1152)' }
+    '1:1': { width: 1024, height: 1024, label: '1:1 (1024x1024)', animagineRatio: '1024 x 1024' },
+    'square': { width: 1024, height: 1024, label: '1:1 (1024x1024)', animagineRatio: '1024 x 1024' },
+    'kotak': { width: 1024, height: 1024, label: '1:1 (1024x1024)', animagineRatio: '1024 x 1024' },
+    '16:9': { width: 1280, height: 768, label: '16:9 (1280x768)', animagineRatio: '1344 x 768' },
+    'landscape': { width: 1280, height: 768, label: '16:9 (1280x768)', animagineRatio: '1344 x 768' },
+    'horizontal': { width: 1280, height: 768, label: '16:9 (1280x768)', animagineRatio: '1344 x 768' },
+    '9:16': { width: 768, height: 1280, label: '9:16 (768x1280)', animagineRatio: '768 x 1344' },
+    'portrait': { width: 768, height: 1280, label: '9:16 (768x1280)', animagineRatio: '768 x 1344' },
+    'vertical': { width: 768, height: 1280, label: '9:16 (768x1280)', animagineRatio: '768 x 1344' },
+    '4:3': { width: 1152, height: 896, label: '4:3 (1152x896)', animagineRatio: '1152 x 896' },
+    '3:4': { width: 896, height: 1152, label: '3:4 (896x1152)', animagineRatio: '896 x 1152' }
+};
+
+const HF_LORA_PRESETS = {
+    realistic: 'XLabs-AI/flux-RealismLora',
+    real: 'XLabs-AI/flux-RealismLora',
+    anime: 'alvdansen/softserve_anime',
+    comic: 'renderartist/retrocomicflux',
+    retro: 'renderartist/retrocomicflux',
+    vector: 'renderartist/simplevectorflux',
+    '3d': 'glif/l0w-r3z',
+    vhs: 'Purz/vhs-box',
+    blockprint: 'glif/anime-blockprint-style'
 };
 
 function parseTokensValue(raw) {
@@ -99,24 +111,79 @@ function shuffle(arr) {
 }
 
 function parseHfImagePrompt(rawInput) {
-    const trimmed = String(rawInput || '').trim();
-    const def = { prompt: trimmed, ...HF_IMAGE_SIZES['1:1'], explicit: false };
-    if (!trimmed) return def;
+    let working = String(rawInput || '').trim();
+    const def = { prompt: working, ...HF_IMAGE_SIZES['1:1'], explicit: false, engine: 'flux', lora: null };
+    if (!working) return def;
+
+    let engine = 'flux';
+    let lora = null;
+
+    // Extract optional engine / LoRA flags anywhere at the start (can combine with aspect ratio in any order)
+    for (let pass = 0; pass < 3; pass++) {
+        const loraMatch = working.match(/^--?lora(?:\s+|=)([^\s]+)(?:\s+(.+))?$/is);
+        if (loraMatch) {
+            const rawLora = loraMatch[1].trim();
+            lora = HF_LORA_PRESETS[rawLora.toLowerCase()] || rawLora;
+            engine = 'lora';
+            working = (loraMatch[2] || '').trim();
+            continue;
+        }
+        const engineMatch = working.match(/^--?(sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
+        if (engineMatch) {
+            const flag = engineMatch[1].toLowerCase();
+            if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
+            else if (flag === 'anime' || flag === 'animagine') engine = 'anime';
+            else if (flag === 'dev') engine = 'dev';
+            else engine = 'flux';
+            working = (engineMatch[2] || '').trim();
+            continue;
+        }
+        break;
+    }
+
+    let sizeInfo = HF_IMAGE_SIZES['1:1'];
+    let explicit = false;
 
     const tok = '(1:1|16:9|9:16|4:3|3:4|square|kotak|landscape|horizontal|portrait|vertical)';
-    const onlyRatio = trimmed.match(new RegExp(`^(?:--?ar\\s+|ukuran\\s+|rasio\\s+)?${tok}$`, 'i'));
+    const onlyRatio = working.match(new RegExp(`^(?:--?ar\\s+|ukuran\\s+|rasio\\s+)?${tok}$`, 'i'));
     if (onlyRatio) {
-        return { prompt: '', ...HF_IMAGE_SIZES[onlyRatio[1].toLowerCase()], explicit: true };
+        return { prompt: '', ...HF_IMAGE_SIZES[onlyRatio[1].toLowerCase()], explicit: true, engine, lora };
     }
-    const leading = trimmed.match(new RegExp(`^(?:--?ar\\s+|ukuran\\s+|rasio\\s+)?${tok}(?:\\s*[:|\\-,]\\s*|\\s+)(.+)$`, 'is'));
+    const leading = working.match(new RegExp(`^(?:--?ar\\s+|ukuran\\s+|rasio\\s+)?${tok}(?:\\s*[:|,]\\s*|\\s+-\\s+|\\s+)(.+)$`, 'is'));
     if (leading) {
-        return { prompt: leading[2].trim(), ...HF_IMAGE_SIZES[leading[1].toLowerCase()], explicit: true };
+        sizeInfo = HF_IMAGE_SIZES[leading[1].toLowerCase()];
+        explicit = true;
+        working = leading[2].trim();
+    } else {
+        const trailingPipe = working.match(new RegExp(`^(.+?)\\s*\\|\\s*(?:ukuran\\s+|rasio\\s+)?${tok}\\s*$`, 'is'));
+        if (trailingPipe) {
+            sizeInfo = HF_IMAGE_SIZES[trailingPipe[2].toLowerCase()];
+            explicit = true;
+            working = trailingPipe[1].trim();
+        }
     }
-    const trailingPipe = trimmed.match(new RegExp(`^(.+?)\\s*\\|\\s*(?:ukuran\\s+|rasio\\s+)?${tok}\\s*$`, 'is'));
-    if (trailingPipe) {
-        return { prompt: trailingPipe[1].trim(), ...HF_IMAGE_SIZES[trailingPipe[2].toLowerCase()], explicit: true };
+
+    // Allow flag placed right after aspect ratio (e.g. "16:9 -anime ...")
+    if (engine === 'flux') {
+        const postLora = working.match(/^--?lora(?:\s+|=)([^\s]+)(?:\s+(.+))?$/is);
+        if (postLora) {
+            const rawLora = postLora[1].trim();
+            lora = HF_LORA_PRESETS[rawLora.toLowerCase()] || rawLora;
+            engine = 'lora';
+            working = (postLora[2] || '').trim();
+        } else {
+            const postEng = working.match(/^--?(sdxl|sd|anime|animagine|dev|flux)(?:\s+(.+))?$/is);
+            if (postEng) {
+                const flag = postEng[1].toLowerCase();
+                if (flag === 'sdxl' || flag === 'sd') engine = 'sdxl';
+                else if (flag === 'anime' || flag === 'animagine') engine = 'anime';
+                else if (flag === 'dev') engine = 'dev';
+                working = (postEng[2] || '').trim();
+            }
+        }
     }
-    return def;
+
+    return { prompt: working, ...sizeInfo, explicit, engine, lora };
 }
 
 async function translateToEnglish(text) {
@@ -136,14 +203,43 @@ async function translateToEnglish(text) {
     }
 }
 
-async function callGradioTextToImage({ baseUrl, data, token = '', timeoutMs = 100000 }) {
+async function downloadAndConvertImage(outUrl, token = '') {
+    const imgRes = await fetch(outUrl, {
+        headers: { 'User-Agent': USER_AGENT, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        signal: AbortSignal.timeout(30000)
+    });
+    if (!imgRes.ok) throw new Error(`Download gagal (HTTP ${imgRes.status}).`);
+    const rawBuf = Buffer.from(await imgRes.arrayBuffer());
+    if (rawBuf.length < 1000) throw new Error('Gambar hasil terlalu kecil.');
+
+    let finalBuf = rawBuf;
+    try {
+        const sharp = require('sharp');
+        finalBuf = await sharp(rawBuf).jpeg({ quality: 92 }).toBuffer();
+    } catch {}
+    return { buffer: finalBuf, url: outUrl };
+}
+
+function extractGradioImageUrl(parsed, baseUrl, apiPrefix = '/gradio_api') {
+    const first = Array.isArray(parsed) ? parsed[0] : parsed;
+    const imgObj = Array.isArray(first) ? (first[0]?.image || first[0]) : first;
+    if (imgObj?.url) return imgObj.url;
+    if (imgObj?.path) {
+        const prefix = apiPrefix ? `${apiPrefix}/file=` : '/file=';
+        return `${baseUrl}${prefix}${imgObj.path}`;
+    }
+    return null;
+}
+
+async function callGradioTextToImage({ baseUrl, endpoint = 'infer', data, token = '', timeoutMs = 100000 }) {
+    const ep = String(endpoint || 'infer').replace(/^\/+/, '');
     const headers = {
         'User-Agent': USER_AGENT,
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {})
     };
 
-    const callRes = await fetch(`${baseUrl}/gradio_api/call/infer`, {
+    const callRes = await fetch(`${baseUrl}/gradio_api/call/${ep}`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ data }),
@@ -154,7 +250,7 @@ async function callGradioTextToImage({ baseUrl, data, token = '', timeoutMs = 10
     const eventId = callJson?.event_id;
     if (!eventId) throw new Error('event_id tidak ditemukan.');
 
-    const sseRes = await fetch(`${baseUrl}/gradio_api/call/infer/${eventId}`, {
+    const sseRes = await fetch(`${baseUrl}/gradio_api/call/${ep}/${eventId}`, {
         headers: {
             'User-Agent': USER_AGENT,
             Accept: 'text/event-stream',
@@ -180,28 +276,107 @@ async function callGradioTextToImage({ baseUrl, data, token = '', timeoutMs = 10
         }
         if (currentEvent === 'complete') {
             const parsed = JSON.parse(payload);
-            const first = Array.isArray(parsed) ? parsed[0] : parsed;
-            const imgObj = Array.isArray(first) ? (first[0]?.image || first[0]) : first;
-            const outUrl = imgObj?.url || (imgObj?.path ? `${baseUrl}/gradio_api/file=${imgObj.path}` : null);
+            const outUrl = extractGradioImageUrl(parsed, baseUrl, '/gradio_api');
             if (!outUrl) throw new Error('URL gambar tidak ditemukan.');
-
-            const imgRes = await fetch(outUrl, {
-                headers: { 'User-Agent': USER_AGENT, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                signal: AbortSignal.timeout(30000)
-            });
-            if (!imgRes.ok) throw new Error(`Download gagal (HTTP ${imgRes.status}).`);
-            const rawBuf = Buffer.from(await imgRes.arrayBuffer());
-            if (rawBuf.length < 1000) throw new Error('Gambar hasil terlalu kecil.');
-
-            let finalBuf = rawBuf;
-            try {
-                const sharp = require('sharp');
-                finalBuf = await sharp(rawBuf).jpeg({ quality: 92 }).toBuffer();
-            } catch {}
-            return { buffer: finalBuf, url: outUrl };
+            return await downloadAndConvertImage(outUrl, token);
         }
     }
     throw new Error(errDetail || 'Space tidak mengembalikan gambar.');
+}
+
+async function callGradioQueueStep({ baseUrl, apiPrefix = '/gradio_api', fnIndex, data, sessionHash, token = '', timeoutMs = 110000 }) {
+    const prefix = apiPrefix ? String(apiPrefix).replace(/\/+$/, '') : '';
+    const headers = {
+        'User-Agent': USER_AGENT,
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+    };
+
+    const joinRes = await fetch(`${baseUrl}${prefix}/queue/join`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ data, fn_index: fnIndex, session_hash: sessionHash }),
+        signal: AbortSignal.timeout(25000)
+    });
+    if (!joinRes.ok) throw new Error(`Queue join HTTP ${joinRes.status}`);
+
+    const sseRes = await fetch(`${baseUrl}${prefix}/queue/data?session_hash=${encodeURIComponent(sessionHash)}`, {
+        headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'text/event-stream',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!sseRes.ok) throw new Error(`Queue SSE HTTP ${sseRes.status}`);
+
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const raw = line.slice(5).trim();
+            if (!raw) continue;
+            let msg;
+            try { msg = JSON.parse(raw); } catch { continue; }
+            if (msg.msg === 'process_completed') {
+                try { reader.cancel(); } catch {}
+                if (!msg.success) {
+                    const errTxt = msg.output?.error || msg.title || 'Proses gagal (kuota ZeroGPU penuh atau input tidak valid).';
+                    throw new Error(String(errTxt));
+                }
+                return msg.output?.data || [];
+            }
+        }
+    }
+    throw new Error('Koneksi queue Space terputus sebelum selesai.');
+}
+
+async function callGradioFluxLora({ baseUrl, loraRepo, prompt, width, height, token = '' }) {
+    const sessionHash = `bot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+    // Step 1: Load custom / preset FLUX LoRA into session (fn_index 1 = add_custom_lora)
+    const addOut = await callGradioQueueStep({
+        baseUrl,
+        apiPrefix: '/gradio_api',
+        fnIndex: 1,
+        data: [loraRepo],
+        sessionHash,
+        token,
+        timeoutMs: 45000
+    });
+
+    const loadedCustomPath = typeof addOut?.[3] === 'string' ? addOut[3].trim() : '';
+    const triggerWord = typeof addOut?.[5] === 'string' ? addOut[5].trim() : '';
+    if (!loadedCustomPath) {
+        throw new Error(`LoRA "${loraRepo}" tidak valid atau bukan FLUX LoRA di HuggingFace.`);
+    }
+
+    const finalPrompt = triggerWord && !prompt.toLowerCase().includes(triggerWord.toLowerCase())
+        ? `${triggerWord}, ${prompt}`
+        : prompt;
+
+    // Step 2: Run FLUX + LoRA (fn_index 3 = run_lora)
+    // gr.State (selected_index) is stored server-side for sessionHash, so pass null in slot 5
+    const runOut = await callGradioQueueStep({
+        baseUrl,
+        apiPrefix: '/gradio_api',
+        fnIndex: 3,
+        data: [finalPrompt, null, 0.75, 3.5, 24, null, true, 0, width, height, 0.95],
+        sessionHash,
+        token,
+        timeoutMs: 120000
+    });
+
+    const outUrl = extractGradioImageUrl(runOut, baseUrl, '/gradio_api');
+    if (!outUrl) throw new Error('URL gambar LoRA tidak ditemukan.');
+    return await downloadAndConvertImage(outUrl, token);
 }
 
 async function hfGenerateImage(rawPrompt) {
@@ -214,24 +389,140 @@ async function hfGenerateImage(rawPrompt) {
     const tokens = shuffle(getHfTokens());
     const tokenList = tokens.length ? tokens : [''];
 
-    const spaces = [
-        {
-            name: 'FLUX.1-schnell',
-            baseUrl: 'https://black-forest-labs-flux-1-schnell.hf.space',
-            data: [englishPrompt, 0, true, parsed.width, parsed.height, 4]
-        },
-        {
-            name: 'FLUX.1-dev',
-            baseUrl: 'https://black-forest-labs-flux-1-dev.hf.space',
-            data: [englishPrompt, 0, true, parsed.width, parsed.height, 3.5, 24]
-        }
-    ];
-
     const errors = [];
+
+    // 1. FLUX + LoRA mode (-lora <preset|repo>)
+    if (parsed.engine === 'lora') {
+        const loraSpaces = [
+            { name: `FLUX + LoRA (${parsed.lora})`, baseUrl: 'https://multimodalart-flux-lora-the-explorer.hf.space' },
+            { name: `FLUX LoRA DLC (${parsed.lora})`, baseUrl: 'https://prithivmlmods-flux-lora-dlc.hf.space' }
+        ];
+        for (const space of loraSpaces) {
+            for (const token of tokenList) {
+                try {
+                    const res = await callGradioFluxLora({
+                        baseUrl: space.baseUrl,
+                        loraRepo: parsed.lora,
+                        prompt: englishPrompt,
+                        width: parsed.width,
+                        height: parsed.height,
+                        token
+                    });
+                    return {
+                        ok: true,
+                        buffer: res.buffer,
+                        model: space.name,
+                        ratioLabel: parsed.label,
+                        prompt: parsed.prompt,
+                        translatedPrompt: englishPrompt
+                    };
+                } catch (err) {
+                    errors.push(`${space.name}: ${err?.message || err}`);
+                }
+            }
+        }
+        throw new Error(`Gagal membuat gambar LoRA (${errors.slice(0, 2).join(' | ')}).`);
+    }
+
+    // 2. Build Space list according to engine flag
+    let spaces = [];
+    if (parsed.engine === 'sdxl') {
+        spaces = [
+            {
+                name: 'SDXL-Lightning (4-Step)',
+                mode: 'queue',
+                apiPrefix: '',
+                fnIndex: 0,
+                baseUrl: 'https://ap123-sdxl-lightning.hf.space',
+                data: [englishPrompt, '4-Step']
+            },
+            {
+                name: 'SDXL-Lightning (8-Step)',
+                mode: 'queue',
+                apiPrefix: '',
+                fnIndex: 0,
+                baseUrl: 'https://ap123-sdxl-lightning.hf.space',
+                data: [englishPrompt, '8-Step']
+            }
+        ];
+    } else if (parsed.engine === 'anime') {
+        const negPrompt = 'lowres, bad anatomy, bad hands, text, error, missing finger, extra digits, fewer digits, cropped, worst quality, low quality, low score, bad score, average score, signature, watermark, username, blurry';
+        spaces = [
+            {
+                name: 'Animagine XL 4.0 (SDXL Anime)',
+                mode: 'queue',
+                apiPrefix: '',
+                fnIndex: 5,
+                baseUrl: 'https://asahina2k-animagine-xl-4-0.hf.space',
+                data: [
+                    englishPrompt,
+                    negPrompt,
+                    0,
+                    parsed.width,
+                    parsed.height,
+                    5,
+                    28,
+                    'Euler a',
+                    parsed.animagineRatio || '1024 x 1024',
+                    '(None)',
+                    false,
+                    0.55,
+                    1.5,
+                    true
+                ]
+            }
+        ];
+    } else if (parsed.engine === 'dev') {
+        spaces = [
+            {
+                name: 'FLUX.1-dev',
+                baseUrl: 'https://black-forest-labs-flux-1-dev.hf.space',
+                endpoint: 'infer',
+                data: [englishPrompt, 0, true, parsed.width, parsed.height, 3.5, 24]
+            }
+        ];
+    } else {
+        spaces = [
+            {
+                name: 'FLUX.1-schnell',
+                baseUrl: 'https://black-forest-labs-flux-1-schnell.hf.space',
+                endpoint: 'infer',
+                data: [englishPrompt, 0, true, parsed.width, parsed.height, 4]
+            },
+            {
+                name: 'FLUX.1-dev',
+                baseUrl: 'https://black-forest-labs-flux-1-dev.hf.space',
+                endpoint: 'infer',
+                data: [englishPrompt, 0, true, parsed.width, parsed.height, 3.5, 24]
+            }
+        ];
+    }
+
     for (const space of spaces) {
         for (const token of tokenList) {
             try {
-                const res = await callGradioTextToImage({ baseUrl: space.baseUrl, data: space.data, token });
+                let res;
+                if (space.mode === 'queue') {
+                    const sessionHash = `bot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+                    const outData = await callGradioQueueStep({
+                        baseUrl: space.baseUrl,
+                        apiPrefix: space.apiPrefix,
+                        fnIndex: space.fnIndex,
+                        data: space.data,
+                        sessionHash,
+                        token
+                    });
+                    const outUrl = extractGradioImageUrl(outData, space.baseUrl, space.apiPrefix);
+                    if (!outUrl) throw new Error('URL gambar tidak ditemukan.');
+                    res = await downloadAndConvertImage(outUrl, token);
+                } else {
+                    res = await callGradioTextToImage({
+                        baseUrl: space.baseUrl,
+                        endpoint: space.endpoint,
+                        data: space.data,
+                        token
+                    });
+                }
                 return {
                     ok: true,
                     buffer: res.buffer,
